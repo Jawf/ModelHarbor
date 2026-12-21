@@ -91,84 +91,133 @@
   line-height: 1.6;
   background: #f8faff;
 }
+
+:root {
+  --healthy: #08785c;
+  --fault: #b83d35;
+  --caution: #a15b04;
+  --healthy-bg: #effbf6;
+  --fault-bg: #fff3f2;
+  --caution-bg: #fff7e9;
+}
+:root[data-theme="dark"] {
+  --healthy: #64dfba;
+  --fault: #ff9994;
+  --caution: #ffca7d;
+  --healthy-bg: #122f2e;
+  --fault-bg: #3e252c;
+  --caution-bg: #382c20;
+}
+svg.stateMark {
+  width: 15px;
+  height: 15px;
+  vertical-align: -3px;
+  stroke-width: 2.2;
+}
+.stateMark.ok,
+.flowNode[data-tone="ok"],
+.flowView[data-state="ok"] strong {
+  color: var(--healthy);
+}
+.stateMark.error,
+.flowNode[data-tone="error"],
+.flowView[data-state="error"] strong {
+  color: var(--fault);
+}
+.stateMark.warn,
+.flowNode[data-tone="warn"],
+.flowView[data-state="warn"] strong {
+  color: var(--caution);
+}
+.stateMark.paused,
+.stateMark.unknown {
+  color: var(--muted);
+}
+.dash .noticeBox.critical {
+  background: var(--fault-bg);
+  color: var(--fault);
+  border-color: color-mix(in srgb, var(--fault) 35%, transparent);
+}
+.checkList span,
+.checkList b {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.checkList span svg {
+  color: var(--blue);
+}
+.checkList > div:nth-child(2) span svg,
+.checkList > div:nth-child(5) span svg {
+  color: #9275e6;
+}
+.checkList > div:nth-child(3) span svg,
+.checkList > div:nth-child(6) span svg {
+  color: var(--healthy);
+}
+.dash .summaryLive > div:nth-child(2) svg {
+  color: #9275e6;
+}
+.dash .summaryLive > div:nth-child(3) svg {
+  color: var(--caution);
+}
+.dash .summaryLive > div:nth-child(4) svg {
+  color: var(--healthy);
+}
 .flowView {
-  --signal: #2360d3;
-  --wire: #b7cced;
-  --tint: #eff5ff;
-  --result: var(--signal);
   container-type: inline-size;
-}
-.flowView[data-state="success"] {
-  --result: #087c62;
-}
-.flowView[data-state="failed"] {
-  --result: #b3423c;
-}
-[data-theme="dark"] .flowView {
-  --signal: #92bdff;
-  --wire: #415f87;
-  --tint: #203655;
-}
-[data-theme="dark"] .flowView[data-state="success"] {
-  --result: #6cddbc;
-}
-[data-theme="dark"] .flowView[data-state="failed"] {
-  --result: #ff9c96;
+  color: var(--muted);
 }
 .routeFlow {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 7% minmax(0, 1fr) 7% minmax(0, 1fr);
-  padding: 4px 20px 18px;
+  grid-template-columns: repeat(3, minmax(0, 1fr) 5%) minmax(0, 1fr);
+  padding: 5px 18px 18px;
 }
 .flowNode {
-  border: 1px solid var(--edge);
-  border-radius: 12px;
-  text-align: center;
-  padding: 13px 8px;
   display: flex;
-  flex-direction: column;
+  gap: 7px;
   align-items: center;
   justify-content: center;
-  min-width: 0;
+  flex-direction: column;
+  border: 1px solid var(--edge);
+  padding: 13px 3px;
+  border-radius: 11px;
   overflow-wrap: anywhere;
-  gap: 8px;
+  font-size: 13px;
+  text-align: center;
 }
-.flowNode span,
-.flowResult,
-.flowResult strong {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
+.flowNode svg.stateMark {
+  width: 21px;
+  height: 21px;
 }
 .flowNode span {
   color: var(--muted);
-  justify-content: center;
-  max-width: 100%;
+  font-size: 12px;
 }
-.flowNode b {
-  max-width: 100%;
-  line-height: 1.4;
+.flowNode[data-tone="ok"] {
+  background: var(--healthy-bg);
 }
-.flowNode svg,
-.flowNode .providerLogo {
-  width: 17px;
-  height: 17px;
-  color: var(--signal);
+.flowNode[data-tone="warn"] {
+  background: var(--caution-bg);
 }
-.flowNode.hub {
-  background: var(--tint);
-  border-color: var(--wire);
+.flowNode[data-tone="error"] {
+  background: var(--fault-bg);
 }
-.flowNode.hub b,
-.flowNode.hub span {
-  color: var(--signal);
+.flowNode:not([data-tone="unknown"]) {
+  border-color: color-mix(in srgb, currentColor 24%, transparent);
 }
 .flowRail {
   position: relative;
-  height: 2px;
-  background: var(--wire);
   align-self: center;
+  height: 2px;
+  background: currentColor;
+  color: var(--edge);
+}
+.flowNode[data-tone="ok"] + .flowRail:has(+ .flowNode[data-tone="ok"]) {
+  color: color-mix(in srgb, var(--healthy) 54%, transparent);
+}
+.flowRail:has(+ .flowNode[data-tone="error"]) {
+  color: var(--fault);
 }
 .flowRail:after {
   content: "";
@@ -178,114 +227,91 @@
   width: 5px;
   height: 5px;
   transform: rotate(45deg);
-  border-top: 2px solid var(--wire);
-  border-right: 2px solid var(--wire);
-}
-.flowRail.disconnected {
-  background: none;
-  border-top: 2px dashed var(--edge);
-}
-.flowRail.disconnected:after {
-  display: none;
+  border-top: 2px solid;
+  border-right: 2px solid;
 }
 .flowResult {
-  gap: 12px;
+  display: flex;
+  gap: 8px 12px;
+  align-items: center;
   flex-wrap: wrap;
-  margin: 0 20px;
+  margin: 0 18px;
   border-top: 1px solid var(--edge);
   padding: 12px 0;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  line-height: 1.5;
 }
 .flowResult strong {
-  color: var(--result);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
 }
-.flowResult button {
+.flowResult span:last-child {
   margin-left: auto;
-  color: var(--signal);
-}
-.flowResult svg.lucide {
-  width: 15px;
-  height: 15px;
+  overflow-wrap: anywhere;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .flowView:not([data-state="empty"]) .flowRail:not(.disconnected):before {
+  .flowView[data-active="true"] .flowRail:before {
     content: "";
     position: absolute;
     top: 50%;
     left: 0;
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
-    background: var(--signal);
-    box-shadow:
-      0 0 0 4px var(--tint),
-      0 0 12px var(--signal);
+    background: var(--healthy);
     transform: translate(-50%, -50%);
-    animation: routeTravel 1.8s ease-in-out both;
-    z-index: 1;
+    animation: routeTravel 1.8s ease-in-out infinite;
   }
-  .flowView:not([data-state="empty"])
-    .flowRail.outbound:not(.disconnected):before {
-    animation-delay: 0.78s;
+  .flowView[data-active="true"] .flowRail:nth-child(4):before {
+    animation-delay: 0.55s;
   }
-  .flowView[data-state="pending"] .flowRail:not(.disconnected):before {
-    animation-iteration-count: infinite;
+  .flowView[data-active="true"] .flowRail:nth-child(6):before {
+    animation-delay: 1.1s;
   }
   @keyframes routeTravel {
     0% {
       opacity: 0;
       left: 0;
     }
-    5% {
+    5%,
+    26% {
       opacity: 1;
     }
-    40% {
-      opacity: 1;
-    }
-    48%,
+    32%,
     100% {
       left: 100%;
       opacity: 0;
     }
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .flowResult button {
-    display: none;
-  }
-}
-@container (max-width:530px) {
+@container (max-width:500px) {
   .routeFlow {
     grid-template-columns: minmax(0, 1fr);
     padding: 0 14px 12px;
   }
   .flowNode {
-    display: grid;
-    grid-template-columns: 30% 1fr 29%;
-    padding: 10px 9px;
-    gap: 5px;
-  }
-  .flowNode span {
+    display: flex;
+    flex-direction: row;
+    gap: 9px;
+    padding: 9px 12px;
     justify-content: start;
-    text-align: left;
   }
   .flowNode b {
-    font-size: 13px;
+    margin-left: auto;
   }
-  .flowNode small {
-    text-align: right;
-    font-size: 11px;
+  .flowNode svg.stateMark {
+    width: 17px;
+    height: 17px;
   }
   .flowRail {
-    height: 2px;
-    width: 24px;
+    width: 16px;
     transform: rotate(90deg);
-    margin: 11px auto;
+    margin: 7px auto;
   }
   .flowResult {
     margin: 0 14px;
-    gap: 8px 10px;
   }
 }
 .providerList,
@@ -481,5 +507,60 @@
   }
   .dashColumns {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+.liveTrend .plot {
+  color: var(--blue);
+}
+.liveTrend .sampleDot {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: currentColor;
+}
+.liveTrend .emptyPlot {
+  position: absolute;
+  inset: 40% 0 auto;
+  text-align: center;
+  font-size: 13px;
+  color: #74839c;
+}
+.liveTrend .trendNote {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 22px 16px;
+}
+.liveTrend .metric {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.liveTrend .metric strong {
+  font-size: clamp(18px, 2vw, 28px);
+}
+.liveTrend .cross {
+  z-index: 1;
+}
+.liveTrend .cross span {
+  white-space: normal;
+  width: max-content;
+  max-width: min(220px, 37vw);
+}
+@media (max-width: 730px) {
+  .liveTrend .tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: 0 14px;
+  }
+  .liveTrend .axis span:nth-child(even) {
+    display: none;
+  }
+  .liveTrend .chartWrap {
+    padding: 26px 15px 40px 48px;
+  }
+  .liveTrend .rangeBtns button {
+    padding: 5px;
   }
 }

@@ -1,3 +1,4 @@
+import { Mark } from "./Status";
 import { useState, useEffect, useRef, type FormEvent } from "react";
 import { api } from "./api";
 import { Copy, Send } from "lucide-react";
@@ -10,11 +11,17 @@ type Output = {
   tokens?: number;
   raw?: string;
 };
-export function QuickTest({ aliases }: { aliases: string[] }) {
+export function QuickTest({
+  aliases,
+  scoped,
+}: {
+  aliases: string[];
+  scoped: boolean;
+}) {
   const [key, setKey] = useState("");
   const [gateway, setGateway] = useState("");
   const [revealed, reveal] = useState(false);
-  const [getting, setGetting] = useState(true);
+  const [getting, setGetting] = useState(!scoped);
   const [notice, setNotice] = useState("");
   async function access(reset = false) {
     if (
@@ -39,8 +46,8 @@ export function QuickTest({ aliases }: { aliases: string[] }) {
     }
   }
   useEffect(() => {
-    void access();
-  }, []);
+    if (!scoped) void access();
+  }, [scoped]);
   const [prompt, setPrompt] = useState("请只回复：连接成功");
   const [model, setModel] = useState("");
   const [busy, spin] = useState(false);
@@ -133,40 +140,48 @@ export function QuickTest({ aliases }: { aliases: string[] }) {
           {copied === "base" ? "已复制" : "复制地址"}
         </button>
       </div>
-      <div className="testUrl">
-        <b>默认网关密钥</b>
-        <code>
-          {getting
-            ? "读取中…"
-            : gateway
-              ? revealed
-                ? gateway
-                : gateway.slice(0, 3) + "••••••••••••" + gateway.slice(-4)
-              : "不可用"}
-        </code>
-        {gateway && (
-          <>
-            <button type="button" onClick={() => reveal(!revealed)}>
-              {revealed ? "隐藏" : "显示"}
+      {scoped ? (
+        <p className="explain">
+          灰度模式仅接受单模型密钥，请在应用密钥页签发并在下方填入。
+        </p>
+      ) : (
+        <>
+          <div className="testUrl">
+            <b>默认网关密钥</b>
+            <code>
+              {getting
+                ? "读取中…"
+                : gateway
+                  ? revealed
+                    ? gateway
+                    : gateway.slice(0, 3) + "••••••••••••" + gateway.slice(-4)
+                  : "不可用"}
+            </code>
+            {gateway && (
+              <>
+                <button type="button" onClick={() => reveal(!revealed)}>
+                  {revealed ? "隐藏" : "显示"}
+                </button>
+                <button type="button" onClick={() => copy(gateway, "key")}>
+                  <Copy size={14} />
+                  {copied === "key" ? "已复制" : "复制密钥"}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              disabled={getting || busy}
+              onClick={() => access(true)}
+            >
+              重置密钥
             </button>
-            <button type="button" onClick={() => copy(gateway, "key")}>
-              <Copy size={14} />
-              {copied === "key" ? "已复制" : "复制密钥"}
-            </button>
-          </>
-        )}
-        <button
-          type="button"
-          disabled={getting || busy}
-          onClick={() => access(true)}
-        >
-          重置密钥
-        </button>
-      </div>
-      {notice && <p role="alert">{notice}</p>}
-      <p>
-        默认密钥可调用当前及后续发布的全部模型。可在「应用密钥」撤销。为其他应用接入时，建议签发单模型密钥。
-      </p>
+          </div>
+          {notice && <p role="alert">{notice}</p>}
+          <p>
+            默认密钥可调用当前及后续发布的全部模型。可在「应用密钥」撤销。为其他应用接入时，建议签发单模型密钥。
+          </p>
+        </>
+      )}
       <h2>快速测试</h2>
       <div className="testUrl">
         <b>POST</b>
@@ -237,10 +252,23 @@ export function QuickTest({ aliases }: { aliases: string[] }) {
           )}
         </div>
       </form>
-      {busy && <p role="status">等待模型响应…</p>}
+      {busy && (
+        <p role="status">
+          <Mark tone="warn" /> 等待模型响应…
+        </p>
+      )}
       {result && (
         <div className="testResult" role="status">
           <strong>
+            <Mark
+              tone={
+                result.status === "HTTP 200"
+                  ? "ok"
+                  : result.status === "已取消"
+                    ? "paused"
+                    : "error"
+              }
+            />{" "}
             {result.status} · {result.elapsed} ms
             {result.tokens != null ? " · " + result.tokens + " tokens" : ""}
           </strong>

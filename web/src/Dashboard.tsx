@@ -1,13 +1,14 @@
+import { LiveTrend } from "./LiveTrend";
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
-  AppWindow,
-  CircleCheck,
-  CircleX,
-  Radio,
-  RotateCcw,
+  Clock3,
+  Route,
+  Terminal,
+  Library,
+  Gauge,
+  type LucideIcon,
   RefreshCw,
-  Network,
   Database,
   Activity,
   Timer,
@@ -19,6 +20,8 @@ import {
 import { api, type Data, type Account } from "./api";
 import "./dashboard.css";
 import { Brand } from "./Providers";
+import { Mark, accountTone, type Tone } from "./Status";
+import { RouteHealth, routeStates, type Health } from "./RouteHealth";
 
 type Totals = {
   calls: number;
@@ -30,6 +33,7 @@ type Totals = {
 };
 type Day = Totals & {
   date: string;
+  missing: number;
   errors: number;
   input: number | null;
   output: number | null;
@@ -45,13 +49,13 @@ type Row = Totals & {
   pending: number;
   failures: number;
 };
-type Board = {
+type Board = Health & {
   history: Day[];
   channels: Row[];
   models: Row[];
   storage: string;
   uptime: number;
-  cli: boolean;
+
   tasks: {
     id: number;
     task: string;
@@ -60,7 +64,6 @@ type Board = {
     automatic: boolean;
     outcome: string;
   }[];
-  last_error: Data["requests"][number] | null;
 };
 const fmt = (n?: number | null) =>
   n == null ? "—" : n.toLocaleString("zh-CN", { maximumFractionDigits: 5 });
@@ -72,7 +75,7 @@ const stamp = (s: string) =>
     minute: "2-digit",
     hour12: false,
   });
-const status = (n: number) => (n === 200 ? "成功" : n ? String(n) : "进行中");
+
 const pct = (n: number, d: number) =>
   d ? ((n / d) * 100).toFixed(1) + "%" : "—";
 const credits = (r: Totals) =>
@@ -94,6 +97,11 @@ export function Quota({ a }: { a: Account }) {
   return (
     <div className="quotaReadout">
       <b className={limited ? "badText" : ""}>
+        <Mark
+          tone={
+            limited ? "error" : a.quota_failed ? "warn" : q ? "ok" : "unknown"
+          }
+        />
         {limited
           ? "额度已达上限"
           : q?.remaining != null
@@ -104,6 +112,12 @@ export function Quota({ a }: { a: Account }) {
                 ? "未超额"
                 : "未同步"}
       </b>
+      {q?.used != null && (
+        <small>
+          {q.shared ? (q.personal ? "含组织共享 · " : "组织共享 · ") : ""}已用{" "}
+          {fmt(q.used)} 积分
+        </small>
+      )}
       {!limited && q?.percent != null && (
         <progress max="100" value={q.percent} aria-label="已用额度" />
       )}
@@ -293,8 +307,7 @@ export function Dashboard({
 }) {
   const [board, set] = useState<Board>();
   const [failed, fail] = useState(false);
-  const [rid, choose] = useState("");
-  const [replay, animate] = useState(0);
+
   useEffect(() => {
     let live = true;
     api<Board>("dashboard")
@@ -324,30 +337,24 @@ export function Dashboard({
   const qAccounts = accounts.filter(
     (a) => a.provider === qoder?.id && a.enabled,
   );
-  const recent = requests.slice(0, 20);
-  const pinned = recent.find((r) => r.id === rid);
-  const request = pinned ?? recent[0];
-  const flowState = !request
-    ? "empty"
-    : request.status === 0
-      ? "pending"
-      : request.status === 200
-        ? "success"
-        : "failed";
-  const StateIcon =
-    flowState === "success"
-      ? CircleCheck
-      : flowState === "failed"
-        ? CircleX
-        : Radio;
-  const selected = accounts.find((a) => a.id === request?.account_id);
-  const source = providers.find((p) => p.id === selected?.provider);
-  const last = board?.last_error;
+  const lines = routeStates(data, failed ? undefined : board);
+  const problems = lines.filter((l) => l.upstreamFailed);
+  const last = problems.sort((a, b) =>
+    (b.signal?.started ?? "").localeCompare(a.signal?.started ?? ""),
+  )[0];
+  const incident = last?.signal;
   const aliases = new Set(routes.filter((r) => r.enabled).map((r) => r.alias));
   const jobs = board?.tasks ?? [];
-  const checks = [
-    ["数据库", board?.storage ?? "连接中"],
+  const synced = qAccounts.filter((a) => a.quota_at && !a.quota_failed).length;
+  const checks: [LucideIcon, string, string, Tone][] = [
     [
+      Database,
+      "数据库",
+      failed ? "连接待确认" : (board?.storage ?? "连接中"),
+      failed ? "error" : board ? "ok" : "unknown",
+    ],
+    [
+      Clock3,
       "网关运行时间",
       board
         ? Math.floor(board.uptime / 3600) +
@@ -355,38 +362,76 @@ export function Dashboard({
           Math.floor((board.uptime % 3600) / 60) +
           " 分钟"
         : "—",
+      failed || !board ? "unknown" : "ok",
     ],
     [
+      Route,
       "模型线路",
-      aliases.size +
-        " 个别名 · " +
-        routes.filter((r) => r.enabled).length +
-        " 条已上线",
+      data.runtime.draining
+        ? "排空中"
+        : aliases.size + " 个别名 · " + lines.length + " 条已上线",
+      data.runtime.draining
+        ? "warn"
+        : !lines.length
+          ? "unknown"
+          : lines.some((l) => l.blocked)
+            ? "error"
+            : "ok",
     ],
     [
+      Terminal,
       "Qoder CN CLI",
-      board?.cli ? "空闲 " + data.cli_free + " / " + data.cli_limit : "未安装",
+      !board
+        ? "检查中"
+        : board.cli
+          ? "空闲 " + data.cli_free + " / " + data.cli_limit
+          : "未安装",
+      !board || !qAccounts.length
+        ? "unknown"
+        : !board.cli
+          ? "error"
+          : data.cli_free
+            ? "ok"
+            : "warn",
     ],
     [
+      Library,
       "模型目录",
       "每 24 小时 · " +
         accounts.filter((a) => a.catalog_at).length +
         " 个账号有缓存",
+      accounts.some((a) => a.enabled && a.catalog_failed)
+        ? "warn"
+        : accounts.some((a) => a.catalog_at)
+          ? "ok"
+          : "unknown",
     ],
     [
+      Gauge,
       "配额巡检",
-      "每 6 小时 · " +
-        qAccounts.filter((a) => a.quota_at).length +
-        " / " +
-        qAccounts.length +
-        " 已同步",
+      qAccounts.length
+        ? "每 6 小时 · " + synced + " / " + qAccounts.length + " 个账号已同步"
+        : "暂无启用的 Qoder CN 账号",
+      !qAccounts.length
+        ? "unknown"
+        : synced === qAccounts.length
+          ? "ok"
+          : "warn",
     ],
   ];
   return (
     <div className="dash">
       {failed && <p role="alert">仪表盘同步失败，请刷新本机服务状态。</p>}
       {(limited.length > 0 || alerts.length > 0 || last) && (
-        <div className="noticeBox" role="status">
+        <div
+          className={
+            "noticeBox" +
+            (limited.length || alerts.some((a) => a.state === "授权异常")
+              ? " critical"
+              : "")
+          }
+          role="status"
+        >
           <AlertTriangle size={20} />
           <div>
             <b>
@@ -394,7 +439,7 @@ export function Dashboard({
                 ? limited.length + " 个账号额度已达上限"
                 : alerts.length
                   ? alerts.length + " 个账号需要检查"
-                  : "近 24 小时最近一次异常"}
+                  : problems.length + " 条线路调用异常，尚未恢复"}
             </b>
             {limited.length > 0 && (
               <span>
@@ -402,10 +447,11 @@ export function Dashboard({
                 已停止向这些账号分配请求。额度恢复后可立即同步，或启用其他有额度的账号。
               </span>
             )}
-            {last && (
+            {incident?.started && (
               <span>
-                {stamp(last.started)} · {last.model} · HTTP {last.status} ·
-                {last.detail ?? "历史记录未保存具体原因"}
+                {last.route.alias} · {last.provider?.name} ·{" "}
+                {stamp(incident.started)} · HTTP {incident.status} ·{" "}
+                {last.issue}
               </span>
             )}
             {alerts.length > 0 && (
@@ -416,7 +462,11 @@ export function Dashboard({
             {last && (
               <button
                 onClick={() =>
-                  search(requests.some((r) => r.id === last.id) ? last.id : "")
+                  search(
+                    incident?.id && requests.some((r) => r.id === incident.id)
+                      ? incident.id
+                      : last.route.alias,
+                  )
                 }
               >
                 查看请求
@@ -443,11 +493,20 @@ export function Dashboard({
         <div>
           <span>
             <ChartNoAxesColumn />
-            今日 Token
+            今日 Token（上海时间）
           </span>
-          <strong>{fmt(day?.tokens)}</strong>
+          <strong>
+            {!day
+              ? "—"
+              : !day.calls
+                ? "0"
+                : day.missing && day.tokens == null
+                  ? "未上报"
+                  : fmt(day.tokens)}
+          </strong>
           <small>
-            输入 {fmt(day?.input)} · 输出 {fmt(day?.output)} · 缓存{" "}
+            {!!day?.missing && <>{day.missing} 次成功请求缺失 · </>}输入{" "}
+            {fmt(day?.input)} · 输出 {fmt(day?.output)} · 缓存{" "}
             {fmt(day?.cached)}
           </small>
         </div>
@@ -473,115 +532,10 @@ export function Dashboard({
           </small>
         </div>
       </section>
+      <LiveTrend data={data} />
       <div className="dashColumns">
         <div>
-          <section className="box flowCard">
-            <header>
-              <h2>
-                <Network size={17} />
-                路由链路
-              </h2>
-              {requests.length > 0 && (
-                <select
-                  aria-label="查看路由请求"
-                  value={pinned?.id ?? ""}
-                  onChange={(e) => choose(e.target.value)}
-                >
-                  <option value="">跟随最新请求</option>
-                  {recent.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {stamp(r.started)} · {r.model} · {status(r.status)}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </header>
-            <div className="flowView" data-state={flowState}>
-              <div
-                className="routeFlow"
-                key={JSON.stringify([request?.id, flowState, replay])}
-              >
-                <div className="flowNode">
-                  <span>
-                    <AppWindow />
-                    调用应用
-                  </span>
-                  <b>{request?.app ?? "等待请求"}</b>
-                  <small>
-                    {request
-                      ? request.streaming
-                        ? "SSE 流式"
-                        : "JSON"
-                      : "暂无记录"}
-                  </small>
-                </div>
-                <span className="flowRail" aria-hidden="true" />
-                <div className="flowNode hub">
-                  <span>
-                    <Layers3 />
-                    模型港
-                  </span>
-                  <b>{request?.model ?? "模型路由"}</b>
-                  <small>
-                    {request?.first_ms != null
-                      ? "首段 " + fmt(request.first_ms) + " ms"
-                      : "模型别名"}
-                  </small>
-                </div>
-                <span
-                  className={
-                    "flowRail outbound" + (selected ? "" : " disconnected")
-                  }
-                  aria-hidden="true"
-                />
-                <div className="flowNode">
-                  <span>
-                    {source ? <Brand base={source.base} /> : <Server />}
-                    {source?.name ?? "上游账号"}
-                  </span>
-                  <b>{request?.account ?? "未分配"}</b>
-                  <small>
-                    {selected ? "当前" + selected.state : "等待分配"}
-                  </small>
-                </div>
-              </div>
-              {request && (
-                <div className="flowResult">
-                  <strong>
-                    <StateIcon />
-                    {flowState === "failed"
-                      ? "失败 · " + request.status
-                      : status(request.status)}
-                  </strong>
-                  <time dateTime={request.started}>
-                    {stamp(request.started)}
-                  </time>
-                  {request.elapsed_ms != null && (
-                    <span>总耗时 {fmt(request.elapsed_ms)} ms</span>
-                  )}
-                  {flowState !== "pending" && (
-                    <button
-                      type="button"
-                      onClick={() => animate((n) => n + 1)}
-                      title="仅回放动画，不发送请求"
-                    >
-                      <RotateCcw />
-                      回放动画
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-            {request?.detail ? (
-              <p>{request.detail}</p>
-            ) : (
-              !request && (
-                <p>
-                  首次调用后，这里会显示应用、模型和上游账号之间的路由链路。
-                </p>
-              )
-            )}
-          </section>
+          <RouteHealth lines={lines} failed={failed} go={go} />
           <section className="box">
             <header>
               <h2>供应商配额与容量</h2>
@@ -611,10 +565,13 @@ export function Dashboard({
                 return (
                   <div key={p.id} className="providerItem">
                     <div>
-                      <b>{p.name}</b>
+                      <b className="serviceName">
+                        <Brand base={p.base} />
+                        {p.name}
+                      </b>
                       <small>
                         配置上限 {list.reduce((n, a) => n + a.capacity, 0)} ·
-                        在途 {list.reduce((n, a) => n + a.active, 0)} · 还可接入{" "}
+                        在途 {list.reduce((n, a) => n + a.active, 0)} · 空闲并发{" "}
                         {cn ? Math.min(data.cli_free, free) : free}
                       </small>
                     </div>
@@ -623,7 +580,8 @@ export function Dashboard({
                         <div>
                           <b>{a.name}</b>
                           <small>
-                            {a.login_name ?? "—"} · {a.state}
+                            {a.login_name ?? "—"} ·{" "}
+                            <Mark tone={accountTone(a.state)} /> {a.state}
                           </small>
                         </div>
                         {cn ? <Quota a={a} /> : <small>未接入配额查询</small>}
@@ -659,10 +617,16 @@ export function Dashboard({
               <small>{failed ? "同步异常" : "本机实例"}</small>
             </header>
             <div className="checkList">
-              {checks.map(([label, val]) => (
+              {checks.map(([Icon, label, val, tone]) => (
                 <div key={label}>
-                  <span>{label}</span>
-                  <b>{val}</b>
+                  <span>
+                    <Icon aria-hidden="true" />
+                    {label}
+                  </span>
+                  <b>
+                    {val}
+                    <Mark tone={tone} />
+                  </b>
                 </div>
               ))}
             </div>
@@ -692,6 +656,7 @@ export function Dashboard({
                       j.outcome === "同步成功" ? "goodText" : "badText"
                     }
                   >
+                    <Mark tone={j.outcome === "同步成功" ? "ok" : "error"} />{" "}
                     {j.outcome}
                   </span>
                 </div>

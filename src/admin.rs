@@ -61,8 +61,7 @@ pub async fn health(State(s): State<Shared>) -> Result<Json<Value>> {
     Ok(Json(json!({"ok":true,"fixture":false})))
 }
 pub async fn data(State(s): State<Shared>) -> Result<Json<Value>> {
-    let mut data =
-        json!({"bases":s.bases,"cli_limit":qodercn::CLI_LIMIT,"cli_free":qodercn::free_slots()});
+    let mut data = json!({"runtime":s.runtime.snapshot(),"bases":s.bases,"cli_limit":qodercn::CLI_LIMIT,"cli_free":qodercn::free_slots()});
     for (key, q) in [
         (
             "providers",
@@ -80,7 +79,7 @@ pub async fn data(State(s): State<Shared>) -> Result<Json<Value>> {
             "requests",
             "SELECT
             r.id,r.model,r.account AS account_id,r.detail,r.status,r.streaming,r.tokens,r.first_ms,r.elapsed_ms,r.started,a.name
-            AS account,b.name AS app FROM requests r LEFT JOIN accounts a ON
+            AS account,b.name AS app FROM metered_requests r LEFT JOIN accounts a ON
             r.account=a.id JOIN apps b ON r.app=b.id ORDER BY r.started DESC
             LIMIT 100",
         ),
@@ -90,17 +89,22 @@ pub async fn data(State(s): State<Shared>) -> Result<Json<Value>> {
             "SELECT r.model, b.name AS app, coalesce(a.name,'—') AS account,
 count(*) AS total, count(*) FILTER(WHERE r.status=200) AS success, sum(r.tokens) AS tokens,
 count(*) FILTER(WHERE r.status=200 AND r.tokens IS NULL) AS missing,
-round(avg(r.first_ms)) AS first_ms
-FROM requests r JOIN apps b ON r.app=b.id LEFT JOIN accounts a ON r.account=a.id
+sum((r.meter->>'input')::bigint) AS input, sum((r.meter->>'output')::bigint) AS output,
+sum((r.meter->>'cached')::bigint) AS cached, sum((r.meter->>'credits')::numeric) AS credits,
+sum((r.meter->>'usd')::numeric) AS usd, round(avg(r.first_ms)) AS first_ms
+FROM metered_requests r JOIN apps b ON r.app=b.id LEFT JOIN accounts a ON r.account=a.id
 WHERE started>now()-interval '24 hours' AND status<>0
-GROUP BY r.model,b.name,a.name ORDER BY count(*) DESC LIMIT 200",
+GROUP BY r.model,b.name,a.name ORDER BY count(*) DESC,r.model,b.name,a.name LIMIT 200",
         ),
         (
             "stats",
             "SELECT count(*) AS total,count(*) FILTER(WHERE status=200) AS
             success,count(*) FILTER(WHERE status=0) AS
-            pending,round(avg(first_ms)) AS first_ms,sum(tokens) AS tokens
-            FROM requests WHERE started>now()-interval '24 hours'",
+            pending,round(avg(first_ms)) AS first_ms,sum(tokens) AS tokens,
+            count(*) FILTER(WHERE status=200 AND tokens IS NULL) AS missing,
+            sum((meter->>'credits')::numeric) AS credits,
+            sum((meter->>'usd')::numeric) AS usd
+            FROM metered_requests WHERE started>now()-interval '24 hours'",
         ),
     ] {
         let rows = sqlx::query(&format!("SELECT to_jsonb(t) FROM ({q}) t"))
@@ -212,6 +216,9 @@ async fn identity(s: &App, v: &Value) -> Result<(String, String, Option<Vec<u8>>
 pub async fn change(State(s): State<Shared>, Json(v): Json<Value>) -> Result<Json<Value>> {
     if matches!(v["action"].as_str(), Some("account" | "rotate")) {
         let (base, name, previous) = identity(&s, &v).await?;
+        if !s.bases.contains(&base) {
+            return Err(Error(403, "供应商未授权"));
+        }
         if providers::native(&base) {
             let raw = providers::import(&base, v["secret"].as_str().unwrap_or("").trim()).await?;
             let auth = authorized(&s, base, &name, raw, previous)?;
@@ -403,6 +410,9 @@ pub async fn device(
     let op = text(&v, "op")?;
     if op == "start" {
         let (base, name, previous) = identity(&s, &v).await?;
+        if !s.bases.contains(&base) {
+            return Err(Error(403, "供应商未授权"));
+        }
         let form = if previous.is_some() {
             json!({"action":"rotate","id":v["id"]})
         } else {
@@ -536,6 +546,9 @@ pub async fn publish(State(s): State<Shared>, Json(v): Json<Value>) -> Result<Js
 // The singleton gateway key is intentionally distinct from ordinary
 // digest-only, alias-scoped keys. Never include it in /admin/data.
 pub async fn gateway(State(s): State<Shared>, Json(v): Json<Value>) -> Result<Json<Value>> {
+    if s.runtime.production {
+        return Err(Error(403, "灰度环境只允许单模型应用密钥"));
+    }
     let reset = match v["op"].as_str() {
         Some("get") => false,
         Some("reset") => true,

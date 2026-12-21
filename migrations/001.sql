@@ -51,3 +51,17 @@ CREATE TABLE IF NOT EXISTS inspections (
  outcome text NOT NULL
 );
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS login_name text;
+
+-- Retain original request rows for reconciliation. Qoder CN can report a
+-- zero/zero placeholder even on successful, credit-consuming completions.
+CREATE OR REPLACE VIEW metered_requests AS
+SELECT id,started,app,model,account,streaming,status,elapsed_ms,first_ms,detail,
+       CASE WHEN placeholder THEN NULL ELSE tokens END AS tokens,
+       CASE WHEN placeholder THEN meter - 'input' - 'output' - 'cached' ELSE meter END AS meter
+FROM (
+ SELECT r.*, (r.status=200 AND r.tokens=0 AND r.meter->>'input'='0'
+   AND r.meter->>'output'='0' AND EXISTS (
+      SELECT 1 FROM accounts a JOIN providers p ON p.id=a.provider
+      WHERE a.id=r.account AND p.base='qodercn://cn')) AS placeholder
+ FROM requests r
+) report;

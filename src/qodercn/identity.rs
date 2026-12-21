@@ -126,6 +126,9 @@ async fn fill(s: &Shared, id: i32) -> Result<()> {
 }
 
 pub fn sync_id(s: &Shared, id: i32) {
+    if !s.bases.iter().any(|b| b == BASE) {
+        return;
+    }
     let state = s.clone();
     tokio::spawn(async move {
         let _ = fill(&state, id).await;
@@ -172,23 +175,65 @@ fn quota(v: &Value) -> Result<Value> {
     let exceeded = v["isQuotaExceeded"].as_bool().ok_or(FAILED)?;
     let mut total = 0.0;
     let mut remaining = 0.0;
+    let mut used = 0.0;
+    let mut shared = false;
+    let mut personal = false;
     for bucket in ["userQuota", "addOnQuota", "orgResourcePackage"] {
-        if let (Some(limit), Some(left)) =
-            (v[bucket]["total"].as_f64(), v[bucket]["remaining"].as_f64())
-            && limit > 0.0
-            && left >= 0.0
-        {
-            total += limit;
-            remaining += left;
+        let b = &v[bucket];
+        let org = bucket == "orgResourcePackage";
+        if org && b["available"] != true {
+            continue;
         }
+        let number = |field: &str| b[field].as_f64().filter(|n| n.is_finite() && *n >= 0.0);
+        let Some(limit) = number(if org { "cap" } else { "total" }).filter(|n| *n > 0.0) else {
+            continue;
+        };
+        let Some(left) =
+            number("remaining").or_else(|| number("used").map(|n| (limit - n).max(0.0)))
+        else {
+            continue;
+        };
+        if left > limit {
+            continue;
+        }
+        total += limit;
+        remaining += left;
+        used += number("used").unwrap_or(limit - left);
+        shared |= org;
+        personal |= !org;
     }
-    let percent = v["totalUsagePercentage"]
-        .as_f64()
-        .filter(|p| *p >= 0.0 && *p <= 100.0 && (!exceeded || *p > 0.0));
+    let percent = if total > 0.0 {
+        Some((100.0 * used / total).clamp(0.0, 100.0))
+    } else {
+        v["totalUsagePercentage"]
+            .as_f64()
+            .filter(|p| *p >= 0.0 && *p <= 100.0)
+    }
+    .filter(|p| !exceeded || *p > 0.0);
     Ok(
         json!({"exceeded":exceeded,"percent":percent,"total":(total>0.0).then_some(total),
-        "remaining":(total>0.0).then_some(remaining),"expires":v["expiresAt"].as_u64().filter(|n|*n>0)}),
+      "remaining":(total>0.0).then_some(remaining),"used":(total>0.0).then_some(used),
+      "shared":shared,"personal":personal,"expires":v["expiresAt"].as_u64().filter(|n|*n>0)}),
     )
+}
+#[test]
+fn available_organization_quota_uses_cap() {
+    let mut usage = json!({"isQuotaExceeded":false,"totalUsagePercentage":0,
+    "orgResourcePackage":{"cap":20000,"available":true,"remaining":13502,"used":6498}});
+    let q = quota(&usage).ok().unwrap();
+    assert_eq!(q["total"], 20000.0);
+    assert_eq!(q["remaining"], 13502.0);
+    assert_eq!(q["percent"], 32.49);
+    assert_eq!(q["shared"], true);
+    usage["userQuota"] = json!({"total":100,"remaining":75});
+    usage["addOnQuota"] = json!({"total":50,"used":5});
+    assert_eq!(quota(&usage).ok().unwrap()["remaining"], 13622.0);
+    usage["orgResourcePackage"]["available"] = json!(false);
+    let q = quota(&usage).ok().unwrap();
+    assert_eq!(q["remaining"], 120.0);
+    assert_eq!(q["total"], 150.0);
+    assert_eq!(q["percent"], 20.0);
+    assert_eq!(q["shared"], false);
 }
 pub async fn usage(key: &str) -> Result<Value> {
     timeout(Duration::from_secs(20), async {

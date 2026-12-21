@@ -1,5 +1,8 @@
 use super::*;
-use axum::{body::Body, extract::State};
+use axum::{
+    body::Body,
+    extract::{FromRequest, State},
+};
 use sqlx::{Row, postgres::PgRow};
 #[derive(Default)]
 struct Counters {
@@ -49,8 +52,8 @@ async fn authorize(s: &App, h: &HeaderMap) -> Result<(i32, Option<String>)> {
         .strip_prefix("Bearer ")
         .filter(|t| t.starts_with("mh-"))
         .ok_or(Error(401, "需要应用密钥"))?;
-    sqlx::query_as("SELECT id,CASE WHEN gateway_secret IS NULL THEN alias END FROM apps WHERE enabled AND digest=$1")
-        .bind(secret::hash(token))
+    sqlx::query_as("SELECT id,CASE WHEN gateway_secret IS NULL THEN alias END FROM apps WHERE enabled AND digest=$1 AND (NOT $2 OR gateway_secret IS NULL)")
+        .bind(secret::hash(token)).bind(s.runtime.production)
         .fetch_optional(&s.db)
         .await?
         .ok_or(Error(401, "密钥无效或已撤销"))
@@ -66,6 +69,7 @@ pub async fn models(State(s): State<Shared>, h: HeaderMap) -> Result<Json<Value>
     Ok(Json(json!({"object":"list","data":rows})))
 }
 struct Trace {
+    _slot: tokio::sync::OwnedSemaphorePermit,
     db: PgPool,
     id: String,
     start: Instant,
@@ -141,7 +145,41 @@ impl Drop for Trace {
     }
 }
 fn tokens(v: &Value) -> Option<i64> {
-    v["usage"]["total_tokens"].as_i64().filter(|n| *n >= 0)
+    let u = &v["usage"];
+    let count = |key: &str| u[key].as_i64().filter(|n| *n >= 0);
+    count("total_tokens")
+        .or_else(|| count("prompt_tokens")?.checked_add(count("completion_tokens")?))
+}
+fn has_text(v: &Value) -> bool {
+    v["choices"].as_array().is_some_and(|choices| {
+        choices.iter().any(|c| {
+            c["delta"]["content"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        })
+    })
+}
+#[test]
+fn metering_fields() {
+    assert!(!has_text(
+        &json!({"choices":[{"delta":{"role":"assistant","content":""}}]})
+    ));
+    assert!(has_text(&json!({"choices":[{"delta":{"content":"字"}}]})));
+    assert_eq!(
+        tokens(
+            &json!({"usage":{"prompt_tokens":4,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":3}}})
+        ),
+        Some(6)
+    );
+    assert_eq!(tokens(&json!({"usage":{"prompt_tokens":4}})), None);
+    assert_eq!(
+        tokens(&json!({"usage":{"prompt_tokens":i64::MAX,"completion_tokens":1}})),
+        None
+    );
+    assert_eq!(
+        tokens(&json!({"usage":{"total_tokens":8,"prompt_tokens":4,"completion_tokens":2}})),
+        Some(8)
+    );
 }
 async fn next(r: &mut reqwest::Response) -> Result<Option<axum::body::Bytes>> {
     tokio::time::timeout(Duration::from_secs(60), r.chunk())
@@ -265,6 +303,9 @@ fn sse(mut r: reqwest::Response, alias: String, mut t: Trace, ticket: Ticket) ->
     if data.trim()=="[DONE]"{status=200;break 'read}
     let Ok(mut v)=serde_json::from_str::<Value>(data) else{break 'read};
     if !v.is_object()||v.get("error").is_some(){break 'read}
+    if t.meter.get("first_text_ms").is_none() && has_text(&v) {
+        t.meter["first_text_ms"]=json!(t.start.elapsed().as_millis() as i64);
+    }
     t.record(&v);
     v["model"]=json!(alias);
     yield Ok::<_,std::io::Error>(format!("data: {v}\n\n"));
@@ -285,9 +326,24 @@ fn sse(mut r: reqwest::Response, alias: String, mut t: Trace, ticket: Ticket) ->
     )
         .into_response()
 }
-pub async fn chat(State(s): State<Shared>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
+pub async fn chat(State(s): State<Shared>, request: Request) -> Result<Response> {
     let start = Instant::now();
+    let slot = s.runtime.admit()?;
+    let h = request.headers().clone();
+    let Json(v) = tokio::time::timeout(
+        Duration::from_secs(15),
+        Json::<Value>::from_request(request, &s),
+    )
+    .await
+    .map_err(|_| Error(408, "读取请求超时"))?
+    .map_err(|e| Error(e.status().as_u16(), "请求体无效或过大"))?;
     let lock = s.config.read().await;
+    if s.runtime
+        .draining
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err(Error(503, "网关正在排空"));
+    }
     let (app, scope) = authorize(&s, &h).await?;
     let alias = v["model"]
         .as_str()
@@ -348,6 +404,7 @@ pub async fn chat(State(s): State<Shared>, h: HeaderMap, Json(v): Json<Value>) -
     .execute(&s.db)
     .await?;
     let mut t = Trace {
+        _slot: slot,
         db: s.db.clone(),
         id: id.clone(),
         start,

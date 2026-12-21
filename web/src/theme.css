@@ -56,15 +56,36 @@ aside .foot i {
   position: relative;
   padding-bottom: 80px;
 }
-@media (max-height: 760px) {
+@media (max-height: 690px) {
   aside .logo {
-    margin-block: 15px 5px;
+    margin-block: 12px 2px;
   }
   aside nav .group {
-    padding-top: 14px;
+    padding-block: 9px 4px;
   }
+  aside .foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 7px 10px;
+    padding-block: 8px max(8px, env(safe-area-inset-bottom));
+  }
+  aside .foot div {
+    font-size: 11px;
+    padding: 0;
+    margin: 0;
+  }
+  aside .themeSwitch {
+    width: 100%;
+  }
+  aside .themeSwitch button {
+    height: 28px;
+  }
+}
+@media (max-height: 630px) {
   aside nav button {
-    height: 37px;
+    margin-block: 0;
   }
 }
 :root[data-theme="dark"] {

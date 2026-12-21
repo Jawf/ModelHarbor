@@ -177,10 +177,10 @@ async fn refresh(s: &Shared, id: i32, automatic: bool) -> Result<()> {
 }
 
 async fn due(s: &Shared) -> Result<()> {
-    let ids:Vec<i32>=sqlx::query_scalar("SELECT a.id FROM accounts a LEFT JOIN model_catalogs c ON a.id=c.account
-        WHERE a.enabled AND (a.cooldown IS NULL OR a.cooldown<=now())
+    let ids:Vec<i32>=sqlx::query_scalar("SELECT a.id FROM accounts a JOIN providers p ON p.id=a.provider LEFT JOIN model_catalogs c ON a.id=c.account
+        WHERE a.enabled AND p.base=ANY($1) AND (a.cooldown IS NULL OR a.cooldown<=now())
         AND (c.next_refresh IS NULL OR c.next_refresh<=now()) AND (c.busy_until IS NULL OR c.busy_until<=now())
-        ORDER BY c.next_refresh NULLS FIRST,a.id")
+        ORDER BY c.next_refresh NULLS FIRST,a.id").bind(&s.bases)
         .fetch_all(&s.db).await?;
     for id in ids {
         let _ = refresh(s, id, true).await;

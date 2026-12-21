@@ -4,6 +4,7 @@ mod dashboard;
 mod providers;
 mod proxy;
 mod qodercn;
+mod runtime;
 mod secret;
 use axum::{
     Json, Router,
@@ -24,6 +25,7 @@ use std::{
 use tower_http::services::ServeDir;
 
 struct App {
+    runtime: runtime::Runtime,
     started: Instant,
     db: PgPool,
     admin: String,
@@ -101,38 +103,69 @@ fn load(file: &str) -> String {
 #[tokio::main(worker_threads = 4)]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(host()).await?;
-    let password = load("db.env")
-        .lines()
-        .find_map(|l| l.strip_prefix("POSTGRES_PASSWORD="))
-        .unwrap()
-        .to_string();
+    let runtime = runtime::Runtime::new()?;
+    let production = runtime.production;
+    let admin = load("admin");
+    if admin.len() != 64 || hex::decode(&admin).is_err() {
+        return Err("invalid admin configuration".into());
+    }
+    let vault = Vault::load(&load("encryption")).ok_or("invalid encryption key")?;
+    let password = if production {
+        load(if test_mode() {
+            "test-runtime-password"
+        } else {
+            "runtime-password"
+        })
+    } else {
+        load("db.env")
+            .lines()
+            .find_map(|l| l.strip_prefix("POSTGRES_PASSWORD="))
+            .ok_or("missing database password")?
+            .to_owned()
+    };
     let opts = sqlx::postgres::PgConnectOptions::new()
         .host("127.0.0.1")
         .port(15486)
-        .username("postgres")
-        .database(if test_mode() {
+        .username(if production {
+            if test_mode() {
+                "mh_test_runtime"
+            } else {
+                "mh_runtime"
+            }
+        } else {
+            "postgres"
+        })
+        .options([("statement_timeout", "15000"), ("lock_timeout", "3000")])
+        .database(if test_mode() && production {
+            "modelharbor_canary_test"
+        } else if test_mode() {
             "modelharbor_test"
         } else {
             "modelharbor"
         })
         .password(&password);
+    let guard = runtime::guard(&opts).await?;
     let db = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(10)
-        .acquire_timeout(Duration::from_secs(3))
+        .max_connections(if runtime.limit >= 256 { 32 } else { 10 })
+        .acquire_timeout(Duration::from_secs(5))
         .connect_with(opts)
         .await?;
-    sqlx::raw_sql(include_str!("../migrations/001.sql"))
-        .execute(&db)
-        .await?;
-    sqlx::query("UPDATE requests SET status=598 WHERE status=0")
-        .execute(&db)
-        .await?;
-    let admin = load("admin");
-    assert_eq!(admin.len(), 64);
-    let mut bases = vec!["http://127.0.0.1:4000/v1".to_string()];
-    if let Ok(s) = std::fs::read_to_string(".local/upstreams") {
+    let mut bases = if production {
+        Vec::new()
+    } else {
+        vec!["http://127.0.0.1:4000/v1".to_string()]
+    };
+    if !test_mode() && (production || std::path::Path::new(".local/upstreams").exists()) {
+        let s = std::fs::read_to_string(".local/upstreams")?;
         for line in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let u = reqwest::Url::parse(line)?;
+            if line == qodercn::BASE || providers::native(line) {
+                bases.push(line.to_owned());
+                continue;
+            }
+            let u = reqwest::Url::parse(line).map_err(|_| "invalid upstream")?;
+            if u.host().is_none() || u.host_str() == Some("127.0.0.1") && u.port() == Some(3416) {
+                return Err("invalid upstream host".into());
+            }
             assert!(
                 u.username().is_empty()
                     && u.password().is_none()
@@ -148,8 +181,27 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if test_mode() {
         bases = vec!["http://127.0.0.1:3419/v1".to_owned()];
     }
-    bases.push(qodercn::BASE.into());
-    bases.extend(providers::BASES.map(str::to_owned));
+    if !production {
+        bases.push(qodercn::BASE.into());
+        bases.extend(providers::BASES.map(str::to_owned));
+    }
+    let mut unique = std::collections::HashSet::new();
+    bases.retain(|b| unique.insert(b.clone()));
+    if bases.is_empty() {
+        return Err("no approved upstream configured".into());
+    }
+    if !production {
+        let mut tx = db.begin().await?;
+        sqlx::raw_sql(include_str!("../migrations/001.sql"))
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
+    runtime::verify(&db, &vault, production).await?;
+    sqlx::query("UPDATE requests SET status=598 WHERE status=0")
+        .execute(&db)
+        .await?;
+
     let state = Arc::new(App {
         started: Instant::now(),
         admin,
@@ -158,7 +210,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         sessions: Mutex::default(),
         logins: Mutex::default(),
         config: Default::default(),
-        vault: Vault::load(&load("encryption")).expect("invalid vault key"),
+        vault,
+        runtime,
         pool: Default::default(),
         client: reqwest::Client::builder()
             .no_proxy()
@@ -167,13 +220,17 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             .timeout(Duration::from_secs(300))
             .build()?,
     });
-    qodercn::backfill(&state);
+    if state.bases.iter().any(|b| b == qodercn::BASE) {
+        qodercn::backfill(&state);
+        dashboard::schedule(&state);
+    }
     catalog::schedule(&state);
-    dashboard::schedule(&state);
     let private = Router::new()
         .route("/admin/gateway", post(admin::gateway))
         .route("/admin/dashboard", get(dashboard::overview))
+        .route("/admin/trend", get(dashboard::trend))
         .route("/admin/quota", post(dashboard::sync))
+        .route("/admin/drain", post(runtime::drain))
         .route("/admin/data", get(admin::data))
         .route("/admin/change", post(admin::change))
         .route(
@@ -197,11 +254,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/admin/login", post(admin::login))
         .layer(DefaultBodyLimit::max(16384))
         .merge(api)
+        .route("/livez", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/readyz", get(runtime::ready))
         .route("/healthz", get(admin::health))
         .with_state(state)
         .fallback_service(ServeDir::new("web/dist"))
         .layer(middleware::from_fn(local));
     println!("ModelHarbor http://{}", host());
-    axum::serve(listener, app).await?;
+    runtime::serve(listener, app, guard).await?;
     Ok(())
 }

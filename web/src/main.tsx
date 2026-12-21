@@ -1,3 +1,4 @@
+import { Badge } from "./Status";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { Dashboard, Quota } from "./Dashboard";
 import { QuickTest } from "./QuickTest";
@@ -87,6 +88,8 @@ const labels: Record<string, string> = {
   rotate: "轮换凭据",
   capacity: "调整并发",
   revoke: "撤销密钥",
+  drain: "开始排空",
+  resume: "恢复接流",
   gateway_create: "生成默认网关密钥",
   gateway_reset: "重置默认网关密钥",
   "toggle_route:true": "上线模型",
@@ -127,25 +130,6 @@ function Table({
       </table>
       {!rows.length && <div className="empty">{empty}</div>}
     </div>
-  );
-}
-function Badge({ text }: { text: string }) {
-  return (
-    <span
-      className={
-        "status " +
-        (["已暂停", "已下线", "已撤销"].includes(text)
-          ? "s3"
-          : ["授权异常", "额度已达上限"].includes(text)
-            ? "s2"
-            : ["可用", "已发布", "有效"].includes(text)
-              ? "s0"
-              : "s1")
-      }
-    >
-      <i />
-      {text}
-    </span>
   );
 }
 function Harbor() {
@@ -319,6 +303,10 @@ function Harbor() {
     );
   const { providers, accounts, routes, apps, requests, events } = data;
   const stats = data.stats[0];
+  const rt = data.runtime;
+  const finished = stats.total - stats.pending;
+  const quantity = (n: number | null) =>
+    n?.toLocaleString("zh-CN", { maximumFractionDigits: 12 }) ?? "—";
   const name = (id: number) => providers.find((p) => p.id === id)?.name;
   const aliases = [
     ...new Set(routes.filter((r) => r.enabled).map((r) => r.alias)),
@@ -329,7 +317,7 @@ function Harbor() {
       providers.length,
       accounts.length,
       aliases.length,
-      apps.filter((a) => a.enabled).length,
+      apps.filter((a) => a.enabled && !(rt.production && a.gateway)).length,
     ].findIndex((n) => !n) + 1;
   const target = accounts.find((a) => a.id === account);
 
@@ -485,13 +473,18 @@ function Harbor() {
           r.model,
           r.account ?? "—",
           r.streaming ? "SSE" : "JSON",
-          <span
-            className={
-              "status " + (r.status === 200 ? "s0" : r.status ? "s2" : "s1")
+          <Badge
+            text={String(r.status || "处理中")}
+            tone={
+              r.status === 200
+                ? "ok"
+                : !r.status || r.status === 429
+                  ? "warn"
+                  : r.status === 499
+                    ? "paused"
+                    : "error"
             }
-          >
-            {r.status || "处理中"}
-          </span>,
+          />,
           <span className="why">
             {r.detail ??
               (r.status === 499
@@ -602,6 +595,32 @@ function Harbor() {
             {actions[page] && <div className="end">{add(page)}</div>}
           </div>
           {!modal && warning}
+          {(page === 0 || rt.draining) && (
+            <div
+              className="publishNotice runtimeNotice"
+              data-draining={rt.draining}
+              role="status"
+            >
+              {rt.production ? "单机灰度" : "本机开发"} ·{" "}
+              {rt.draining ? "排空中，暂停接收新请求" : "网关在途"} {rt.active}{" "}
+              / {rt.limit} · 本次启动以来过载拒绝 {rt.rejected}
+              <button
+                disabled={busy}
+                onClick={() => {
+                  if (
+                    rt.draining ||
+                    confirm("暂停接收新请求？在途请求将继续处理。")
+                  )
+                    void run(async () => {
+                      await api("drain", { enabled: !rt.draining });
+                      await load();
+                    });
+                }}
+              >
+                {rt.draining ? "恢复接流" : "开始排空"}
+              </button>
+            </div>
+          )}
           {page === 3 && published > 0 && (
             <div className="publishNotice" role="status">
               <CheckCircle2 size={17} />
@@ -929,7 +948,15 @@ function Harbor() {
                 rows={apps.map((a) => [
                   a.name,
                   a.gateway ? "全部已发布模型" : a.alias,
-                  <Badge text={a.enabled ? "有效" : "已撤销"} />,
+                  <Badge
+                    text={
+                      !a.enabled
+                        ? "已撤销"
+                        : a.gateway && rt.production
+                          ? "灰度禁用"
+                          : "有效"
+                    }
+                  />,
                   a.enabled ? (
                     <button
                       onClick={() =>
@@ -980,44 +1007,85 @@ function Harbor() {
           )}
           {page === 7 && <Baseline />}
           {page === 9 && (
-            <section className="box">
-              <header>
-                <h2>近 24 小时</h2>
-                <b>{stats.tokens?.toLocaleString() ?? "—"} Token</b>
-              </header>
-              <Table
-                cols={[
-                  "应用",
-                  "模型",
-                  "账号",
-                  "已结束",
-                  "成功",
-                  "总 Token",
-                  "成功但缺少用量",
-                  "平均首段",
-                ]}
-                rows={data.usage.map((r) => [
-                  r.app,
-                  r.model,
-                  r.account,
-                  r.total,
-                  r.success,
-                  r.tokens?.toLocaleString() ?? "—",
-                  r.missing,
-                  r.first_ms == null ? "—" : r.first_ms + " ms",
-                ])}
-                empty="尚无已结束的请求"
-              />
-              <p className="explain">
-                按请求量显示前 200 组。总量只累计上游实际返回的
-                usage.total_tokens，未上报的部分无法估算。
-              </p>
-            </section>
+            <>
+              <section className="box summaryLive">
+                <div>
+                  <span>近 24 小时已结束</span>
+                  <strong>{quantity(finished)}</strong>
+                  <small>进行中 {stats.pending}</small>
+                </div>
+                <div>
+                  <span>成功率</span>
+                  <strong>
+                    {finished
+                      ? ((100 * stats.success) / finished).toFixed(1) + "%"
+                      : "—"}
+                  </strong>
+                  <small>成功 {stats.success} 次</small>
+                </div>
+                <div>
+                  <span>已上报 Token</span>
+                  <strong>
+                    {stats.tokens == null && stats.missing
+                      ? "未上报"
+                      : quantity(stats.tokens)}
+                  </strong>
+                  <small>{stats.missing} 次成功请求缺少 Token</small>
+                </div>
+                <div>
+                  <span>已上报积分</span>
+                  <strong>{quantity(stats.credits)}</strong>
+                  <small>已上报美元 {quantity(stats.usd)}</small>
+                </div>
+              </section>
+              <section className="box block">
+                <h2>用量明细</h2>
+                <Table
+                  cols={[
+                    "应用",
+                    "模型",
+                    "账号",
+                    "已结束",
+                    "成功",
+                    "总 Token",
+                    "输入",
+                    "输出",
+                    "缓存",
+                    "积分",
+                    "美元",
+                    "缺 Token",
+                    "平均首段",
+                  ]}
+                  rows={data.usage.map((r) => [
+                    r.app,
+                    r.model,
+                    r.account,
+                    r.total,
+                    r.success,
+                    r.tokens == null && r.missing
+                      ? "未上报"
+                      : quantity(r.tokens),
+                    quantity(r.input),
+                    quantity(r.output),
+                    quantity(r.cached),
+                    quantity(r.credits),
+                    quantity(r.usd),
+                    r.missing,
+                    r.first_ms == null ? "—" : r.first_ms + " ms",
+                  ])}
+                  empty="尚无已结束的请求"
+                />
+                <p className="explain">
+                  汇总覆盖近 24 小时全部记录，明细按已结束请求量显示前 200
+                  组。仅累计上游实际上报值，缓存不重复计入总量。积分和美元独立统计，缺失值不按零计算。网关准入前的拒绝不计入请求量。
+                </p>
+              </section>
+            </>
           )}
           {page === 10 && (
             <RateBook data={data} open={openCatalog} load={load} />
           )}
-          {page === 8 && <QuickTest aliases={aliases} />}
+          {page === 8 && <QuickTest scoped={rt.production} aliases={aliases} />}
           {page === 8 && (
             <section className="box block">
               <h2>从 Magpie 接入</h2>
@@ -1029,8 +1097,11 @@ function Harbor() {
               </p>
               <h2>允许的上游</h2>
               <p>
-                默认允许本机 LiteLLM。请在项目 <code>.local/upstreams</code>{" "}
-                每行配置一个受信任的 HTTPS 完整 API
+                {rt.production
+                  ? "单机灰度仅允许显式配置的上游。"
+                  : "默认允许本机 LiteLLM。"}
+                请在项目 <code>.local/upstreams</code> 每行配置一个受信任的
+                HTTPS 完整 API
                 根地址，包含版本路径。修改后重启。不要将网关指向自身。
               </p>
               <p>

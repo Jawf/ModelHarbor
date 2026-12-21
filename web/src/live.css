@@ -661,3 +661,10 @@ dialog:has(.catalog) {
     content: "官方参考价　";
   }
 }
+.runtimeNotice {
+  flex-wrap: wrap;
+}
+.runtimeNotice[data-draining="true"] {
+  background: color-mix(in srgb, #efa429 14%, transparent);
+  color: var(--warning, #955400);
+}

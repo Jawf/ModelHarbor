@@ -173,8 +173,8 @@ if (args.includes("--list-models")) {
         total_cost_usd: 0.002,
         total_credits: 0.1,
         usage: {
-          input_tokens: 4,
-          output_tokens: 2,
+          input_tokens: text.includes("nometer") ? 0 : 4,
+          output_tokens: text.includes("nometer") ? 0 : 2,
           cache_read_input_tokens: 1,
         },
       });

@@ -326,6 +326,47 @@ fn prompt(v: &Value) -> Result<String> {
     ))
 }
 
+// Preserve independent cost fields when CLI token counters are missing.
+fn result_usage(v: &Value) -> Value {
+    let u = &v["usage"];
+    let mut usage = json!({});
+    if let (Some(a), Some(b)) = (u["input_tokens"].as_u64(), u["output_tokens"].as_u64())
+        && let Some(total) = a
+            .checked_add(b)
+            .filter(|total| *total > 0 && *total <= i64::MAX as u64)
+    {
+        usage = json!({"prompt_tokens":a,"completion_tokens":b,"total_tokens":total});
+        if let Some(n) = u["cache_read_input_tokens"].as_u64() {
+            usage["prompt_tokens_details"] = json!({"cached_tokens":n});
+        }
+    }
+    for (key, field) in [("cost_usd", "total_cost_usd"), ("credits", "total_credits")] {
+        if let Some(n) = v[field].as_f64().filter(|n| n.is_finite() && *n >= 0.0) {
+            usage[key] = json!(n);
+        }
+    }
+    if usage == json!({}) {
+        Value::Null
+    } else {
+        usage
+    }
+}
+#[test]
+fn unknown_tokens_retain_independent_costs() {
+    for usage in [
+        Value::Null,
+        json!({"input_tokens":0,"output_tokens":0}),
+        json!({"input_tokens":3}),
+    ] {
+        let result = result_usage(&json!({"usage":usage,"total_credits":0.25}));
+        assert_eq!(result, json!({"credits":0.25}));
+    }
+    assert_eq!(
+        result_usage(&json!({"usage":{"input_tokens":2,"output_tokens":0}}))["total_tokens"],
+        2
+    );
+}
+
 enum Event {
     Text(String),
     Done(Value),
@@ -375,15 +416,7 @@ impl Chat {
             }
             if v["type"] == "result" {
                 self.run.persist().await?;
-                let u = &v["usage"];
-                let usage = match (u["input_tokens"].as_u64(), u["output_tokens"].as_u64()) {
-                    (Some(a), Some(b)) => {
-                        json!({"prompt_tokens":a,"completion_tokens":b,"total_tokens":a.saturating_add(b),
-                        "prompt_tokens_details":{"cached_tokens":u["cache_read_input_tokens"].as_u64()},
-                        "cost_usd":v["total_cost_usd"].as_f64(),"credits":v["total_credits"].as_f64()})
-                    }
-                    _ => Value::Null,
-                };
+                let usage = result_usage(&v);
                 if !self.sent {
                     let text = v["result"]
                         .as_str()

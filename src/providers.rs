@@ -16,6 +16,9 @@ pub const BASES: [&str; 8] = [
     "cpa://qwenwork",
     "cpa://doubao",
 ];
+pub fn installed() -> bool {
+    std::env::current_exe().is_ok_and(|path| path.with_file_name("mh-providers").is_file())
+}
 pub fn native(base: &str) -> bool {
     BASES.contains(&base)
 }

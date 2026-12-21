@@ -93,6 +93,12 @@ def run():
     assert call('/v1/models',**auth)[0]['data'][0]['id']==name
     def chat(text='hello',stream=False,code=200,alias=name):
         return call('/v1/chat/completions',{'model':alias,'stream':stream,'messages':[{'role':'user','content':text}]},code,**auth)[0]
+    call('/admin/trend?hours=1',code=401)
+    call('/admin/trend?hours=2',code=400,Cookie=cookie)
+    def metrics():
+        trend=admin('trend?hours=24')
+        return [sum((x or {}).get(k) or 0 for x in trend['points'][96:]) for k in ('calls','finished','ok','tokens','measured','plain_count')]
+    before=metrics()
     chat(alias='unassigned',code=403)
     assert chat()['model']==name
     stream=chat(stream=True)
@@ -101,6 +107,7 @@ def run():
     with ThreadPoolExecutor(1) as ex:
         f=ex.submit(chat,'wait')
         assert waiting.wait(3)
+        assert [n-m for n,m in zip(metrics(),before)]==[3,2,2,8,1,1]
         chat(code=503)
         change('toggle_account',id=a,enabled=False)
         release.set()
@@ -117,6 +124,11 @@ def run():
     d=admin()
     assert 'sample-A' not in str(d) and app['key'] not in str(d)
     entries=[x for x in d['requests'] if x['app']==name]
+    assert [n-m for n,m in zip(metrics(),before)]==[8,8,4,14,1,3]
+    for hours,count in [(1,60),(6,72),(24,96),(168,84)]:
+        trend=admin('trend?hours='+str(hours))
+        assert len(trend['points'])==2*count and trend['step']*count==hours*3600000
+    print('PASS trend windows, TTFT, token sum and in-flight exclusion')
     assert len(entries)==8 and sum(x['tokens'] or 0 for x in entries)==14
     assert all(x['active']==0 for x in d['accounts'])
     call('/admin/gateway',{'op':'get'},401)

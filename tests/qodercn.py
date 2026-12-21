@@ -39,12 +39,15 @@ assert catalog['models']==['auto','Test Model']
 assert catalog['items'][0]['rate']=='1.5x' and catalog['items'][1]['rate']=='免费'
 assert admin('catalog',{'id':aid}) == catalog
 assert not catalog['failed'] and catalog['next'] > catalog['updated']
-change('route', alias=name, upstream='Auto', provider=pid, priority=1)
+route_id=change('route', alias=name, upstream='Auto', provider=pid, priority=1)['id']
 key = change('app', name=name, alias=name)['key']
 
 def chat(text, code=200, **params):
     return call('/v1/chat/completions', dict(model=name, messages=[dict(role='user',content=text)], **params), code, Authorization='Bearer '+key)[0]
 
+assert chat('nometer')['usage']==dict(cost_usd=0.002,credits=0.1)
+stats=next(r for r in admin()['usage'] if r['model']==name)
+assert stats['missing']==1 and stats['tokens'] is None and stats['credits']==0.1
 for text in ['test','delta','finalonly']:
     completion = chat(text)
     assert completion['choices'][0]['message']['content']=='你好'
@@ -70,6 +73,12 @@ admin('quota',{'id':aid})
 recovered=next(a for a in admin()['accounts'] if a['id']==aid)
 assert recovered['state']=='可用' and recovered['quota']['remaining']==75 and 'userId' not in recovered['quota']
 assert admin('dashboard')['tasks'][0]['task']=='配额巡检'
+assert board['signals'][str(route_id)]['status']==429
+chat('test')
+healthy=admin('dashboard')
+assert healthy['signals'][str(route_id)]['status']==200
+assert healthy['last_error'] is None or healthy['last_error']['model']!=name
+assert any(r['status']==429 and r['model']==name for r in admin()['requests'])
 print('PASS dashboard diagnostics, 30-day trend, metering, quota sync and recovery')
 change('rotate',id=aid,secret=pat)
 assert admin('discover',{'id':aid})['models'][0]=='auto'

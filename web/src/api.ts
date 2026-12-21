@@ -7,6 +7,9 @@ export type Account = Named & {
     percent: number | null;
     total: number | null;
     remaining: number | null;
+    used?: number | null;
+    shared?: boolean;
+    personal?: boolean;
     expires: number | null;
   } | null;
   quota_at: string | null;
@@ -21,6 +24,13 @@ export type Account = Named & {
   active: number;
 };
 export type Data = {
+  runtime: {
+    production: boolean;
+    limit: number;
+    active: number;
+    rejected: number;
+    draining: boolean;
+  };
   cli_limit: number;
   cli_free: number;
   usage: {
@@ -30,6 +40,11 @@ export type Data = {
     total: number;
     success: number;
     tokens: number | null;
+    input: number | null;
+    output: number | null;
+    cached: number | null;
+    credits: number | null;
+    usd: number | null;
     missing: number;
     first_ms: number | null;
   }[];
@@ -61,6 +76,9 @@ export type Data = {
   events: { id: number; created: string; action: string; resource: number }[];
   stats: {
     total: number;
+    missing: number;
+    credits: number | null;
+    usd: number | null;
     pending: number;
     success: number;
     first_ms: number | null;

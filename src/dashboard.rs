@@ -92,6 +92,9 @@ pub fn schedule(s: &Shared) {
     });
 }
 pub async fn sync(State(s): State<Shared>, Json(v): Json<Value>) -> Result<Json<Value>> {
+    if !s.bases.iter().any(|b| b == qodercn::BASE) {
+        return Err(Error(403, "供应商未授权"));
+    }
     if v.get("id").is_some() {
         inspect(&s, admin::num(&v, "id", i32::MAX as i64)?, false).await?;
         return Ok(Json(json!({"count":1,"failed":0})));
@@ -111,11 +114,38 @@ pub async fn overview(State(s): State<Shared>) -> Result<Json<Value>> {
         .fetch_one(&s.db)
         .await?;
     value["uptime"] = json!(s.started.elapsed().as_secs());
-    value["storage"] = json!(if test_mode() {
+    value["storage"] = json!(if test_mode() && s.runtime.production {
+        "PostgreSQL · modelharbor_canary_test"
+    } else if test_mode() {
         "PostgreSQL · modelharbor_test"
     } else {
         "PostgreSQL · modelharbor"
     });
     value["cli"] = json!(test_mode() || qodercn::installed());
+    value["adapters"] = json!(test_mode() || providers::installed());
     Ok(Json(value))
+}
+
+#[derive(serde::Deserialize)]
+pub struct TrendQuery {
+    hours: i32,
+}
+pub async fn trend(
+    State(s): State<Shared>,
+    axum::extract::Query(q): axum::extract::Query<TrendQuery>,
+) -> Result<Json<Value>> {
+    let buckets = match q.hours {
+        1 => 60,   // 1 minute
+        6 => 72,   // 5 minutes
+        24 => 96,  // 15 minutes
+        168 => 84, // 2 hours
+        _ => return Err(Error(400, "不支持的统计时间范围")),
+    };
+    Ok(Json(
+        sqlx::query_scalar::<_, Value>(include_str!("trend.sql"))
+            .bind(q.hours)
+            .bind(buckets)
+            .fetch_one(&s.db)
+            .await?,
+    ))
 }

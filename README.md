@@ -1,10 +1,12 @@
-# ModelHarbor 模型港 · v0.2 本机开发版
+# ModelHarbor 模型港 · v0.2 单机灰度候选版
 
-ModelHarbor 是基于 Rust 的多供应商 LLM 代理网关，提供 OpenAI 兼容的对话接口、账号池调度、模型路由、批量发布和用量监控。管理台使用 React，数据存储使用 PostgreSQL。Magpie 负责意图选模和内容安全。工作台不包含演示数据。当前仅用于本机集成与开发，禁止直接作为企业生产入口。
+ModelHarbor 是基于 Rust 的多供应商 LLM 代理网关，提供 OpenAI 兼容的对话接口、账号池调度、模型路由、批量发布和用量监控。管理台使用 React，数据存储使用 PostgreSQL。Magpie 负责意图选模和内容安全。工作台不包含演示数据。默认启动本机开发模式。单机灰度需显式配置上游白名单、受限数据库角色和单模型密钥。仅监听回环地址，内网用户经同机 Magpie 访问。
 
 [管理台](http://127.0.0.1:3416/) · [隔离演示](http://127.0.0.1:3416/?demo) · [版本能力](docs/m1.md) · [需求](docs/requirements.md) · [架构目标](docs/architecture.md) · [历史性能基线](docs/performance.md) · [M0 功能对照](docs/feature-gap.md)
 
-## 启动
+**[单机灰度部署、验收数据与回退步骤](docs/canary.md)**
+
+## 开发模式启动
 
 需要稳定版 Rust（edition 2024）、Node 20.20.1 或兼容版本、npm 和 Docker Compose。扩展服务商适配器还需要 Go 1.23+ 和同级目录的 [ChinaCPA](https://github.com/Aaron-gx/ChinaCPA) 源码。仅使用 OpenAI 兼容或 Qoder CN 时可以跳过 ChinaCPA 和 Go 构建步骤。
 
