@@ -1,0 +1,39 @@
+goos: darwin
+goarch: arm64
+pkg: chinacpa/internal/reqlog
+cpu: Apple M1 Pro
+BenchmarkLogAdd-8      	      26	  20916242 ns/op	   25082 B/op	      59 allocs/op
+BenchmarkLogAdd-8      	      22	  19677286 ns/op	   25138 B/op	      58 allocs/op
+BenchmarkLogAdd-8      	      22	  19258348 ns/op	   25112 B/op	      58 allocs/op
+BenchmarkPage/1000-8   	     148	   5458530 ns/op	  680154 B/op	   11080 allocs/op
+BenchmarkPage/1000-8   	     145	   3161286 ns/op	  680154 B/op	   11080 allocs/op
+BenchmarkPage/1000-8   	     152	   3282404 ns/op	  680153 B/op	   11080 allocs/op
+BenchmarkPage/10000-8  	      14	  31677497 ns/op	 6503592 B/op	  110300 allocs/op
+BenchmarkPage/10000-8  	      14	  32441405 ns/op	 6503585 B/op	  110300 allocs/op
+BenchmarkPage/10000-8  	      14	  32377339 ns/op	 6503957 B/op	  110300 allocs/op
+BenchmarkPage/50000-8  	       3	 161314111 ns/op	32776573 B/op	  554099 allocs/op
+BenchmarkPage/50000-8  	       3	 160526583 ns/op	32776781 B/op	  554102 allocs/op
+BenchmarkPage/50000-8  	       3	 186867903 ns/op	32776722 B/op	  554102 allocs/op
+BenchmarkTranslate/1-8 	   31308	     22150 ns/op	    4272 B/op	      26 allocs/op
+BenchmarkTranslate/1-8 	   44660	     10171 ns/op	    4272 B/op	      26 allocs/op
+BenchmarkTranslate/1-8 	   48716	     11274 ns/op	    4272 B/op	      26 allocs/op
+BenchmarkTranslate/32-8         	    1741	    340115 ns/op	  171363 B/op	     386 allocs/op
+BenchmarkTranslate/32-8         	    1641	    423474 ns/op	  171363 B/op	     386 allocs/op
+BenchmarkTranslate/32-8         	    1508	    278639 ns/op	  171363 B/op	     386 allocs/op
+BenchmarkTranslate/128-8        	     418	   1168764 ns/op	  609525 B/op	    1491 allocs/op
+BenchmarkTranslate/128-8        	     463	   1054178 ns/op	  609526 B/op	    1491 allocs/op
+BenchmarkTranslate/128-8        	     469	   1042309 ns/op	  609525 B/op	    1491 allocs/op
+PASS
+ok  	chinacpa/internal/reqlog	17.887s
+goos: darwin
+goarch: arm64
+pkg: chinacpa/internal/gateway
+cpu: Apple M1 Pro
+BenchmarkReviewMessages/usage-8         	    4390	    111756 ns/op	   95347 B/op	     320 allocs/op
+BenchmarkReviewMessages/usage-8         	    4968	    113254 ns/op	   95335 B/op	     320 allocs/op
+BenchmarkReviewMessages/usage-8         	    4746	    149135 ns/op	   95332 B/op	     320 allocs/op
+BenchmarkReviewMessages/usage+requests-8         	      26	  21029071 ns/op	  120528 B/op	     385 allocs/op
+BenchmarkReviewMessages/usage+requests-8         	      22	  21932231 ns/op	  119581 B/op	     384 allocs/op
+BenchmarkReviewMessages/usage+requests-8         	      21	  20445542 ns/op	  119591 B/op	     384 allocs/op
+PASS
+ok  	chinacpa/internal/gateway	4.658s

@@ -1,0 +1,382 @@
+.directory {
+  padding: 22px;
+}
+.directory p {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 6px 0 18px;
+}
+.providerGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(282px, 100%), 1fr));
+  gap: 12px;
+}
+.providerGrid button,
+.selectedService {
+  padding: 16px 14px;
+  border: 1px solid #e0e6ef;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  text-align: left;
+  min-width: 0;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+.providerGrid button:hover,
+.providerGrid button:focus-visible,
+.selectedService {
+  background: #f4f8ff;
+  border-color: #abc6fa;
+}
+.providerGrid button span,
+.selectedService div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.providerGrid strong,
+.selectedService b {
+  font-size: 14px;
+  font-weight: 620;
+}
+.providerGrid small,
+.selectedService small,
+.poolIdentity small {
+  display: block;
+  font-size: 12px;
+  color: #697b95;
+  margin: 5px 0 0;
+  line-height: 1.5;
+}
+.providerGrid svg,
+.providerGrid em,
+.selectedService button {
+  margin-left: auto;
+  flex: none;
+}
+.providerGrid svg {
+  color: #9cabc1;
+}
+.providerGrid em {
+  color: #1e60cc;
+  background: #edf4ff;
+  font-style: normal;
+  font-size: 11px;
+  padding: 4px 6px;
+  border-radius: 5px;
+}
+.providerLogo {
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  flex: none;
+}
+.serviceName,
+.poolIdentity {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+}
+.serviceName img {
+  width: 24px;
+  height: 24px;
+}
+dialog:has(.providerGrid) {
+  width: min(950px, 94vw);
+  max-height: 90dvh;
+}
+dialog .providerGrid {
+  margin-top: 18px;
+}
+.selectedService {
+  margin: 18px 0 8px;
+}
+.accountPage {
+  container-type: inline-size;
+}
+.poolMetrics {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  margin-bottom: 18px;
+}
+.poolMetrics button {
+  background: white;
+  border: 1px solid var(--edge);
+  color: #516580;
+  justify-content: start;
+  padding: 16px;
+  gap: 12px;
+  border-radius: 12px;
+  font-size: 14px;
+}
+.poolMetrics b {
+  font-size: 23px;
+  color: #15294a;
+  margin-left: auto;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+}
+.poolMetrics button svg {
+  width: 36px;
+  height: 36px;
+  padding: 8px;
+  border-radius: 10px;
+  color: var(--blue);
+  background: #eaf2ff;
+}
+.poolMetrics button:nth-child(2) svg {
+  color: #078967;
+  background: #e5f8ef;
+}
+.poolMetrics button:nth-child(3) svg {
+  color: #c76812;
+  background: #fff2dd;
+}
+.poolMetrics button:nth-child(4) svg {
+  color: #5c708f;
+  background: #edf1f7;
+}
+.poolMetrics button[aria-pressed="true"],
+.poolMetrics button:hover {
+  border-color: #93b8fc;
+  box-shadow: 0 2px 6px #2866c511;
+  color: #1857c7;
+}
+.accountList header {
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: start;
+  height: auto;
+  padding: 18px 20px;
+}
+.accountList header .input {
+  width: min(305px, 100%);
+  min-width: 0;
+}
+.accountList header input {
+  min-width: 0;
+  width: 100%;
+}
+.accountList header select {
+  font-size: 13px;
+  border: 1px solid #dce3ed;
+  border-radius: 8px;
+  padding: 0 10px;
+  background: white;
+  color: #435878;
+  height: 36px;
+  max-width: 100%;
+}
+.accountList header .muted {
+  margin-left: auto;
+}
+.accountList :is(td, th) {
+  padding: 10px 12px;
+}
+.accountList :is(td, th):first-child {
+  padding-left: 20px;
+}
+.accountList :is(td, th):last-child {
+  padding-right: 20px;
+}
+.accountList td {
+  height: 88px;
+}
+.poolIdentity {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 112px;
+  max-width: 215px;
+}
+.poolIdentity b {
+  color: #172e50;
+  font-size: 14px;
+}
+.poolIdentity img {
+  width: 29px;
+  height: 29px;
+}
+.poolActions {
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
+  gap: 10px 16px;
+  justify-content: start;
+}
+.poolActions button {
+  font-size: 12px;
+  justify-content: start;
+}
+.poolActions button:last-child {
+  color: #445b7d;
+}
+.poolActions button:hover {
+  text-decoration: underline;
+  color: var(--blue);
+}
+.capacityBar {
+  display: grid;
+  gap: 7px;
+  text-align: left;
+  font-size: 12px;
+}
+.capacityBar progress {
+  width: 84px;
+  height: 5px;
+  accent-color: var(--blue);
+  border: 0;
+  border-radius: 9px;
+  overflow: hidden;
+}
+.capacityBar progress::-webkit-progress-bar {
+  background: #e8edf6;
+}
+.capacityBar progress::-webkit-progress-value {
+  background: var(--blue);
+}
+.accountList .accountQuota {
+  padding: 0;
+}
+.accountList .loginName {
+  max-width: 21ch;
+}
+@container (max-width:920px) {
+  .poolMetrics {
+    gap: 8px;
+  }
+  .poolMetrics button {
+    padding: 10px;
+    gap: 7px;
+    font-size: 13px;
+  }
+  .poolMetrics b {
+    font-size: 19px;
+  }
+  .accountList table,
+  .accountList tbody {
+    display: block;
+  }
+  .accountList thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .accountList tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    grid-template-areas: "identity login state" "capacity quota actions";
+    gap: 16px;
+    padding: 18px;
+    border-top: 1px solid #e8eef6;
+    align-items: center;
+  }
+  .accountList tbody tr td:nth-child(n) {
+    padding: 0;
+    height: auto;
+    border: 0;
+    min-width: 0;
+    white-space: normal;
+  }
+  .accountList td:nth-child(1) {
+    grid-area: identity;
+  }
+  .accountList td:nth-child(2) {
+    grid-area: login;
+  }
+  .accountList td:nth-child(3) {
+    grid-area: capacity;
+  }
+  .accountList td:nth-child(4) {
+    grid-area: quota;
+  }
+  .accountList td:nth-child(5) {
+    grid-area: state;
+    text-align: right;
+  }
+  .accountList td:nth-child(6) {
+    grid-area: actions;
+  }
+  .accountList td:nth-child(3):before,
+  .accountList td:nth-child(4):before {
+    display: block;
+    font-size: 11px;
+    color: #687d96;
+    margin-bottom: 5px;
+    content: "在途 / 上限";
+  }
+  .accountList td:nth-child(4):before {
+    content: "账号配额";
+  }
+  .accountList .loginName {
+    max-width: 100%;
+  }
+}
+@container (max-width:635px) {
+  .poolMetrics {
+    grid-template-columns: repeat(2, 1fr);
+    margin-bottom: 12px;
+  }
+  .poolMetrics button svg {
+    width: 28px;
+    height: 28px;
+    padding: 5px;
+  }
+  .accountList header {
+    padding: 14px;
+    gap: 9px;
+  }
+  .accountList header .input {
+    width: 100%;
+  }
+  .accountList header select {
+    flex: 1;
+    min-width: 95px;
+  }
+  .accountList tbody tr {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas: "identity state" "login login" "capacity quota" "actions actions";
+    padding: 16px 14px;
+    gap: 12px;
+  }
+  .accountList td:nth-child(2):before {
+    content: "登录名";
+    color: #687d96;
+    margin-right: 9px;
+    font-size: 12px;
+  }
+  .accountList .loginName {
+    display: inline;
+  }
+  .poolActions {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    border-top: 1px solid #eef2f7;
+    padding-top: 8px;
+    gap: 4px;
+  }
+  .poolActions button {
+    min-height: 34px;
+  }
+}
+@media (max-width: 620px) {
+  .directory,
+  dialog:has(.providerGrid) article {
+    padding: 16px;
+  }
+  .providerGrid {
+    gap: 8px;
+  }
+  .providerGrid button {
+    padding: 11px;
+    gap: 9px;
+  }
+  .providerGrid small {
+    font-size: 11px;
+  }
+}

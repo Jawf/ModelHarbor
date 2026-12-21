@@ -1,0 +1,347 @@
+/* Keep the appearance control accessible on shorter displays. */
+aside nav {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+aside .foot {
+  padding: 12px 0 max(14px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--edge);
+  flex: none;
+  text-align: center;
+}
+aside .foot div {
+  padding: 10px 0 0;
+  border: 0;
+  gap: 7px;
+  justify-content: center;
+  margin: 0 0 4px;
+}
+aside .foot i {
+  margin-left: 4px;
+}
+.themeSwitch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: #eef2f8;
+  border-radius: 10px;
+  padding: 4px;
+  gap: 3px;
+  color: #52647e;
+}
+.themeSwitch button {
+  height: 32px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 550;
+  gap: 6px;
+}
+.themeSwitch button svg {
+  width: 16px;
+  height: 16px;
+}
+.themeSwitch [aria-pressed="true"] {
+  background: white;
+  color: #2455ce;
+  box-shadow: 0 1px 4px #182d501a;
+}
+.landing .themeSwitch {
+  position: absolute;
+  bottom: 18px;
+  left: 18px;
+  width: 166px;
+}
+.landing {
+  position: relative;
+  padding-bottom: 80px;
+}
+@media (max-height: 760px) {
+  aside .logo {
+    margin-block: 15px 5px;
+  }
+  aside nav .group {
+    padding-top: 14px;
+  }
+  aside nav button {
+    height: 37px;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --muted: #a1b1c8;
+  --edge: #2b3a51;
+  --blue: #88b5ff;
+  --canvas: #0d1421;
+  --panel: #151f30;
+  --raised: #1c2a3f;
+  --selected: #20375b;
+  --ink: #edf3ff;
+  --body: #c8d5e9;
+  --positive: #6cddbc;
+  --negative: #ff9c96;
+  --warning: #ffc787;
+  --action: #2e60d9;
+  background: var(--canvas);
+  color: var(--ink);
+}
+[data-theme="dark"] {
+  .dash {
+    --ink: #edf3ff;
+  }
+  .landing {
+    background: radial-gradient(ellipse at top, #1a3153, var(--canvas) 70%);
+  }
+  aside,
+  .top,
+  .box,
+  dialog,
+  .poolMetrics button,
+  .steps button b,
+  .testResult pre,
+  kbd {
+    background: var(--panel);
+  }
+  dialog {
+    color: var(--ink);
+    border: 1px solid var(--edge);
+    box-shadow: 0 24px 80px #0007;
+  }
+  dialog::backdrop,
+  .shade {
+    background: #030911aa;
+  }
+  .themeSwitch,
+  .search,
+  .square,
+  .input,
+  .select,
+  .login input,
+  .edit input,
+  .edit select,
+  .dash select,
+  .accountList header select,
+  .catalog input:not([type="checkbox"]),
+  .rateActions select,
+  .rateActions input,
+  .quickTest textarea {
+    background: var(--canvas);
+    color: var(--body);
+    border-color: #3a4c66;
+  }
+  .themeSwitch [aria-pressed="true"] {
+    background: #293d5b;
+    color: var(--ink);
+  }
+  .themeSwitch button:not([aria-pressed="true"]) {
+    color: var(--muted);
+  }
+  .input:focus-within,
+  .square:hover,
+  .select:hover {
+    border-color: var(--blue);
+  }
+  ::placeholder {
+    color: #98a9c1;
+    opacity: 1;
+  }
+  option {
+    background: var(--panel);
+    color: var(--ink);
+  }
+  .logo small,
+  .group,
+  .foot,
+  .live .sync,
+  p,
+  th,
+  em,
+  .icon,
+  td .icon,
+  .metric,
+  .gridline span,
+  .axis,
+  .helper,
+  .edit small,
+  .steps small,
+  .empty,
+  .rateBook small,
+  .rateBook .rateSummary,
+  .testResult small,
+  .dash small,
+  .quotaReadout small,
+  .poolLine > span,
+  .checkList span,
+  .rangeBtns button,
+  .providerGrid small,
+  .selectedService small,
+  .poolIdentity small,
+  .accountList td:nth-child(n):before {
+    color: var(--muted);
+  }
+  .foot div,
+  nav button,
+  .legend button,
+  .loginName,
+  .poolActions button:last-child,
+  .summaryLive span,
+  .poolMetrics button,
+  .login label,
+  .edit label,
+  table {
+    color: var(--body);
+  }
+  .crumb b,
+  .metric strong,
+  .ring strong,
+  .brand,
+  .legend button b,
+  .poolMetrics b,
+  .poolIdentity b {
+    color: var(--ink);
+  }
+  .group {
+    color: #97a9c6;
+  }
+  .foot i {
+    box-shadow: 0 0 0 4px #123a38;
+  }
+  .tabs,
+  .gridline,
+  th,
+  td,
+  .summaryLive div,
+  .providerItem > div,
+  .checkList > div,
+  .jobList > div,
+  .historyControls,
+  .providerGrid button,
+  .accountList tbody tr,
+  .poolActions,
+  .steps button,
+  .steps button b,
+  kbd {
+    border-color: var(--edge);
+  }
+  nav button small,
+  nav button:hover,
+  .line:hover:is(button),
+  .legend button:hover,
+  .demo,
+  .pools h2 small,
+  th,
+  tr:has(button):hover,
+  .steps button,
+  .token,
+  .catalogRow:hover,
+  .testUrl,
+  .testResult,
+  .quickTest pre,
+  .providerItem > div:first-child,
+  .s3,
+  .poolMetrics button:nth-child(4) svg {
+    background: var(--raised);
+    color: var(--body);
+  }
+  .dash section > p {
+    background: var(--raised);
+    color: var(--muted);
+  }
+  nav button[aria-current],
+  .avatar,
+  .note,
+  .steps .current,
+  .steps button:hover,
+  .authChoice button[aria-pressed="true"],
+  .deviceAuth,
+  .catalogRow.picked,
+  .rateTabs button[aria-pressed="true"],
+  .rangeBtns [aria-pressed="true"],
+  .providerGrid em,
+  .poolMetrics button svg {
+    background: var(--selected);
+    color: var(--blue);
+    border-color: #456ca6;
+  }
+  .providerGrid button:hover,
+  .providerGrid button:focus-visible,
+  .selectedService,
+  .poolMetrics button[aria-pressed="true"],
+  .poolMetrics button:hover {
+    background: #1a2e49;
+    border-color: #5385ce;
+    color: var(--ink);
+  }
+  .landing a,
+  .live a,
+  .catalogRow label em,
+  .rateBook strong,
+  .dash h2 svg,
+  .dash .summaryLive svg,
+  .historyPanel summary,
+  .poolActions button:hover {
+    color: var(--blue);
+  }
+  .primary,
+  .steps .current b,
+  .live .deviceAuth a {
+    background: var(--action);
+    border-color: var(--action);
+    color: white;
+  }
+  .primary:hover,
+  .live .deviceAuth a:hover {
+    background: #386de8;
+  }
+  .delta,
+  .steps svg:first-child,
+  .goodText,
+  .testUrl b {
+    color: var(--positive);
+  }
+  .s0,
+  .publishNotice,
+  .poolMetrics button:nth-child(2) svg {
+    background: #123b35;
+    color: var(--positive);
+  }
+  .s2,
+  .error {
+    background: #492830;
+    color: var(--negative);
+  }
+  .badText,
+  .catalogRow small,
+  .catalogIssue {
+    color: var(--negative);
+  }
+  .noticeBox,
+  .s1,
+  .poolMetrics button:nth-child(3) svg {
+    background: #412e1e;
+    color: var(--warning);
+    border-color: #73502b;
+  }
+  .dailyBars {
+    background: repeating-linear-gradient(
+      to bottom,
+      var(--edge) 0 1px,
+      transparent 1px 33.33%
+    );
+  }
+  .dailyBars span {
+    background: #507ac2;
+  }
+  .dailyBars [aria-pressed="true"] span {
+    background: #90bbff;
+  }
+  .bar,
+  .capacityBar progress::-webkit-progress-bar {
+    background: #32445e;
+  }
+  .providerLogo {
+    background: white;
+    border-radius: 8px;
+    padding: 3px;
+  }
+}

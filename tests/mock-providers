@@ -1,0 +1,22 @@
+#!/usr/bin/python3
+import json,sys
+v=json.load(sys.stdin)
+p=v['id']
+if v['op'] in ('login','import'):
+    if v['op']=='login':
+        print(json.dumps({'url':'https://example.org/'+p}),flush=True)
+    else:
+        assert v['token']=='test-access'
+    print(json.dumps({'account':{'email':p+'@example.org','access_token':'test-private','provider':p}}))
+else:
+    assert v['account']['provider']==p
+    if v['op']=='models':
+        print(json.dumps({'refresh':dict(v['account'],access_token='test-refreshed')}))
+        print(json.dumps({'models':[{'id':'demo','credits':'2x'}]}))
+    else:
+        assert v['body']['model']=='demo' and v['account']['access_token']=='test-refreshed'
+        print('{"status":200}')
+        if v['body'].get('stream'):
+            print('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n')
+        else:
+            print('{"choices":[{"message":{"content":"ok"}}]}')

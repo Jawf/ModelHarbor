@@ -1,0 +1,10 @@
+/target/
+/.tools/
+/node_modules/
+/web/node_modules/
+/web/dist/
+.env*
+.DS_Store
+/.local/
+
+/adapters/*/node_modules/
