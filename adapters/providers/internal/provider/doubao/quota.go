@@ -87,6 +87,21 @@ func persistLocked() {
 	}
 }
 
+// SeedCounter injects a persisted daily snapshot into the short-lived adapter
+// process so local quota checks see the account's real usage for today.
+func SeedCounter(uid string, snap CounterSnapshot) {
+	if uid == "" || snap.Day != today() {
+		return
+	}
+	qmu.Lock()
+	defer qmu.Unlock()
+	c := &dbDayCounter{day: snap.Day, chats: snap.Chats, images: snap.Images, videos: snap.Videos, byModel: map[string]int64{}}
+	for k, v := range snap.ByModel {
+		c.byModel[k] = v
+	}
+	qcounters[uid] = c
+}
+
 // RestoreAccountCounters 启动时按账号恢复今日计数（main 对每个账号调用）。
 func RestoreAccountCounters(uid string) {
 	qmu.Lock()

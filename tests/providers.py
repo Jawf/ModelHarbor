@@ -41,4 +41,9 @@ for base in [b for b in data['bases'] if b.startswith('cpa://')]:
         result=call('/v1/chat/completions',dict(model=name,messages=[dict(role='user',content='test')],stream=stream),Authorization='Bearer '+key)[0]
         assert '[DONE]' in result if stream else result['choices'][0]['message']['content']=='ok'
     assert 'test-private' not in json.dumps(admin()) and 'test-refreshed' not in json.dumps(admin())
+    if tag=='doubao':
+        image=call('/v1/images/generations',dict(model=name,prompt='cat',n=1,size='1024x1024'),Authorization='Bearer '+key)[0]
+        assert image['data']==[{'url':'http://127.0.0.1:3419/img/doubao.png'}]
+        assert image['usage']=={'generated_images':1,'output_tokens':1327,'total_tokens':1327}
+        print('PASS image',tag)
     print('PASS',tag)

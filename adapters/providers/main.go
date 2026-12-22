@@ -2,6 +2,11 @@
 package main
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"io"
 	"modelharbor/adapters/providers/internal/model"
 	"modelharbor/adapters/providers/internal/provider"
 	"modelharbor/adapters/providers/internal/provider/doubao"
@@ -10,27 +15,27 @@ import (
 	"modelharbor/adapters/providers/internal/provider/qwenwork"
 	"modelharbor/adapters/providers/internal/provider/trae"
 	"modelharbor/adapters/providers/internal/provider/workbuddy"
-	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"encoding/json"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
 
-func selectProvider(id string) provider.Provider {
+func selectProvider(id string, limits *limits) provider.Provider {
+	var qwenLimit, imageLimit, videoLimit int64
+	if limits != nil {
+		qwenLimit, imageLimit, videoLimit = limits.QwenDaily, limits.DoubaoImage, limits.DoubaoVideo
+	}
 	switch id {
 	case "workbuddy":
 		return workbuddy.New("cn")
 	case "workbuddy-intl":
 		return workbuddy.New("global")
 	case "qwen":
-		return qwen.New(0)
+		return qwen.New(qwenLimit)
 	case "trae", "trae-legacy":
 		return trae.New()
 	case "qoder-intl":
@@ -38,13 +43,33 @@ func selectProvider(id string) provider.Provider {
 	case "qwenwork":
 		return qwenwork.New()
 	case "doubao":
-		return doubao.New(0, 0)
+		return doubao.New(imageLimit, videoLimit)
 	}
 	return nil
 }
 
+type limits struct {
+	QwenDaily   int64 `json:"qwen_daily,omitempty"`
+	DoubaoImage int64 `json:"doubao_image,omitempty"`
+	DoubaoVideo int64 `json:"doubao_video,omitempty"`
+}
+
+type counters struct {
+	Day      string           `json:"day,omitempty"`
+	Chats    int64            `json:"chats,omitempty"`
+	Images   int64            `json:"images,omitempty"`
+	Videos   int64            `json:"videos,omitempty"`
+	ByModel  map[string]int64 `json:"by_model,omitempty"`
+	QwenUsed int64            `json:"qwen_used,omitempty"`
+}
+
 type request struct {
 	ID, Op, Token string
+	Mode          string    `json:"mode,omitempty"`
+	SessionKey    string    `json:"session_key,omitempty"`
+	Limits        *limits   `json:"limits,omitempty"`
+	Counters      *counters `json:"counters,omitempty"`
+	TasksEnabled  bool      `json:"tasks_enabled,omitempty"`
 	Account       *model.Account
 	Body          json.RawMessage
 }
@@ -59,19 +84,22 @@ func main() {
 	if json.NewDecoder(os.Stdin).Decode(&in) != nil {
 		return
 	}
-	p := selectProvider(in.ID)
+	p := selectProvider(in.ID, in.Limits)
 	if p == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
 	a := in.Account
+	if in.Counters != nil {
+		seedCounters(p, a, in.Counters)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
 	switch in.Op {
 	case "login":
 		if in.ID == "qwen" {
 			return
 		}
-		a = login(ctx, p, in.ID)
+		a = login(ctx, p, in.ID, in.Mode)
 	case "import":
 		token := strings.TrimSpace(in.Token)
 		switch in.ID {
@@ -80,54 +108,181 @@ func main() {
 			token = string(raw)
 		case "qoder-intl":
 			token = "global:" + strings.TrimPrefix(token, "global:")
-		default:
-			return
 		}
 		var err error
 		a, err = p.ImportCredential(ctx, token)
 		if err != nil {
+			emitProviderError(err, nil, 0)
 			return
 		}
-	case "models", "chat":
+	case "models", "chat", "image", "quota", "checkin", "tasks", "refresh", "video_create", "video_poll":
 		if a == nil || a.Provider != p.ID() {
 			return
 		}
 		updated, err := p.RefreshToken(ctx, a)
 		if err != nil {
+			emitProviderError(err, nil, 0)
 			return
 		}
 		if updated {
 			emit(map[string]any{"refresh": a})
 		}
-		if in.Op == "models" {
+		switch in.Op {
+		case "refresh":
+			emit(map[string]any{"account": a})
+			return
+		case "models":
 			ms, err := p.Models(ctx, a)
 			if err != nil {
+				emitProviderError(err, nil, 0)
 				return
 			}
-			out := []model.ModelInfo{}
-			for _, m := range ms {
-				if m.Kind == "" || m.Kind == "chat" {
-					out = append(out, m)
+			emit(map[string]any{"models": ms, "account": a})
+			return
+		case "quota":
+			q, err := p.Quota(ctx, a)
+			if err != nil {
+				if err == provider.ErrNotSupported {
+					emit(map[string]any{"unsupported": true, "account": a})
+					return
+				}
+				emitProviderError(err, nil, 0)
+				return
+			}
+			emit(map[string]any{"quota": q, "account": a})
+			return
+		case "checkin":
+			res, err := p.Checkin(ctx, a)
+			if err != nil {
+				if err == provider.ErrNotSupported {
+					res = &model.CheckinResult{Info: true, Message: "该平台无每日签到"}
+				} else {
+					emitProviderError(err, nil, 0)
+					return
 				}
 			}
-			emit(map[string]any{"models": out})
+			if res == nil {
+				res = &model.CheckinResult{Message: "平台未返回签到结果"}
+			}
+			if in.TasksEnabled {
+				if wb, ok := p.(interface {
+					RunTasks(context.Context, *model.Account) (int64, string, error)
+				}); ok {
+					if earned, summary, err := wb.RunTasks(ctx, a); err == nil && earned > 0 {
+						res.Message += "；任务中心 +" + strconv.FormatInt(earned, 10) + " 积分（" + summary + "）"
+						res.CreditsEarned += earned
+					}
+				}
+			}
+			emit(map[string]any{"checkin": res, "account": a})
+			return
+		case "tasks":
+			if wb, ok := p.(interface {
+				RunTasks(context.Context, *model.Account) (int64, string, error)
+			}); ok {
+				earned, summary, err := wb.RunTasks(ctx, a)
+				if err != nil {
+					emitProviderError(err, nil, 0)
+					return
+				}
+				emit(map[string]any{"tasks": map[string]any{"earned": earned, "summary": summary}, "account": a})
+				return
+			}
+			emit(map[string]any{"unsupported": true, "account": a})
+			return
+		case "video_create":
+			videoCreate(ctx, p, a, in.Body)
+			return
+		case "video_poll":
+			videoPoll(ctx, p, a, in.Body)
+			return
+		case "image":
+			image(ctx, p, a, in.Body)
+			return
+		default:
+			if in.SessionKey != "" {
+				ctx = provider.WithSessionKey(ctx, in.SessionKey)
+			}
+			chat(ctx, p, a, in.Body)
 			return
 		}
-		chat(ctx, p, a, in.Body)
-		return
 	default:
+		emit(map[string]any{"status": 400, "error": "不支持的操作"})
 		return
 	}
 	if a != nil && a.Provider == p.ID() && a.UID != "" {
 		emit(map[string]any{"account": a})
 	}
 }
+func seedCounters(p provider.Provider, a *model.Account, c *counters) {
+	if a == nil || c == nil {
+		return
+	}
+	switch q := p.(type) {
+	case *qwen.Provider:
+		q.RestoreCounters(a.UID, c.QwenUsed)
+	case *doubao.Provider:
+		doubao.SeedCounter(a.UID, doubao.CounterSnapshot{
+			Day: c.Day, Chats: c.Chats, Images: c.Images, Videos: c.Videos, ByModel: c.ByModel,
+		})
+	}
+}
+
+func providerStatus(pe *provider.Error) int {
+	status := 502
+	if pe.Status >= 400 && pe.Status < 600 {
+		status = pe.Status
+	}
+	switch pe.Kind {
+	case provider.ErrAuth:
+		status = 403
+	case provider.ErrQuota, provider.ErrRate:
+		status = 429
+	case provider.ErrClient:
+		if status == 502 {
+			status = 400
+		}
+	case provider.ErrUpstream:
+		if pe.Status < 400 || pe.Status >= 600 {
+			status = 502
+		}
+	}
+	return status
+}
+
+func emitProviderError(err error, respBody []byte, status int) {
+	pe := provider.AsError(err)
+	code, _ := strconv.Atoi(pe.Code)
+	risk := provider.IsRiskGate(code, pe.Msg+" "+string(respBody))
+	if status == 0 {
+		status = pe.Status
+	}
+	if pe.Kind == provider.ErrNone {
+		pe.Kind = provider.ErrUpstream
+	}
+	outStatus := providerStatus(pe)
+	if status >= 400 && status < 600 && outStatus == 502 {
+		outStatus = status
+	}
+	msg := pe.Msg
+	if msg == "" {
+		msg = pe.Error()
+	}
+	emit(map[string]any{
+		"status":    outStatus,
+		"error":     msg,
+		"code":      pe.Code,
+		"retryable": pe.Retryable || risk,
+	})
+}
+
 func chat(ctx context.Context, p provider.Provider, a *model.Account, body []byte) {
 	var args struct {
-		Model  string
-		Stream bool
+		Model  string `json:"model"`
+		Stream bool   `json:"stream"`
 	}
 	if json.Unmarshal(body, &args) != nil || args.Model == "" {
+		emit(map[string]any{"status": 400, "error": "无效的请求体或缺少模型"})
 		return
 	}
 	res, err := p.ChatStream(ctx, a, args.Model, body)
@@ -135,34 +290,31 @@ func chat(ctx context.Context, p provider.Provider, a *model.Account, body []byt
 		err = res.Err
 	}
 	if err != nil {
-		status := 502
-		switch provider.AsError(err).Kind {
-		case provider.ErrAuth:
-			status = 403
-		case provider.ErrQuota, provider.ErrRate:
-			status = 429
-		}
-		emit(map[string]int{"status": status})
+		emitProviderError(err, nil, 0)
 		return
 	}
 	if res == nil || res.Body == nil {
+		emit(map[string]any{"status": 502, "error": "服务商未返回有效结果"})
 		return
 	}
 	defer res.Body.Close()
 	if res.Status >= 400 {
+		emitProviderError(&provider.Error{Kind: provider.ErrUpstream, Status: res.Status, Msg: "服务商拒绝请求"}, res.RespBody, res.Status)
 		return
 	}
 	sse := strings.HasPrefix(res.ContentType, "text/event-stream")
 	if !args.Stream && sse {
 		raw, _, _, err := provider.AggregateOpenAISSE(res.Body, args.Model)
 		if err != nil {
+			emit(map[string]any{"status": 502, "error": "聚合上游事件流失败"})
 			return
 		}
 		emit(map[string]int{"status": 200})
-		os.Stdout.Write(raw)
+		_, _ = os.Stdout.Write(raw)
 		return
 	}
 	if args.Stream != sse {
+		emit(map[string]any{"status": 502, "error": "上游响应类型与请求不匹配"})
 		return
 	}
 	emit(map[string]int{"status": 200})
@@ -171,7 +323,47 @@ func chat(ctx context.Context, p provider.Provider, a *model.Account, body []byt
 	}
 }
 
-func login(ctx context.Context, p provider.Provider, id string) *model.Account {
+func image(ctx context.Context, p provider.Provider, a *model.Account, body []byte) {
+	var args struct {
+		Model  string `json:"model"`
+		Prompt string `json:"prompt"`
+		Ratio  string `json:"ratio"`
+		Size   string `json:"size"`
+		N      int    `json:"n"`
+	}
+	if err := json.Unmarshal(body, &args); err != nil || strings.TrimSpace(args.Model) == "" || strings.TrimSpace(args.Prompt) == "" {
+		emit(map[string]any{"status": 400, "error": "需要有效的模型名和 prompt"})
+		return
+	}
+	ig, ok := p.(provider.ImageGenerator)
+	if !ok {
+		emit(map[string]any{"status": 400, "error": "该服务商不支持图片生成", "unsupported": true})
+		return
+	}
+	ictx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	res, err := ig.GenerateImage(ictx, a, strings.TrimSpace(args.Model), provider.ImageRequest{
+		Prompt: args.Prompt,
+		Ratio:  args.Ratio,
+		Size:   args.Size,
+		N:      args.N,
+	})
+	if err != nil {
+		emitProviderError(err, nil, 0)
+		return
+	}
+	if res == nil {
+		emit(map[string]any{"status": 502, "error": "服务商未返回图片结果"})
+		return
+	}
+	emit(map[string]any{
+		"status":         200,
+		"urls":           res.URLs,
+		"revised_prompt": res.RevisedPrompt,
+	})
+}
+
+func login(ctx context.Context, p provider.Provider, id, mode string) *model.Account {
 	var sess *model.LoginSession
 	var err error
 	base := ""
@@ -190,11 +382,14 @@ func login(ctx context.Context, p provider.Provider, id string) *model.Account {
 		base = "http://" + listener.Addr().String() + path
 		mux := http.NewServeMux()
 		if t, ok := p.(*trae.Provider); ok {
-			mode := "doubao"
+			loginMode := "doubao"
 			if id == "trae-legacy" {
-				mode = "legacy"
+				loginMode = "legacy"
 			}
-			sess, err = t.StartLoginWithMode(ctx, base, mode)
+			if mode == "legacy" || mode == "doubao" {
+				loginMode = mode
+			}
+			sess, err = t.StartLoginWithMode(ctx, base, loginMode)
 			mux.HandleFunc("GET "+path+"/authorize", func(w http.ResponseWriter, r *http.Request) {
 				q := r.URL.Query()
 				// Never let a callback select the token exchange host.
@@ -261,7 +456,7 @@ func login(ctx context.Context, p provider.Provider, id string) *model.Account {
 	if err != nil || sess == nil {
 		return nil
 	}
-	emit(map[string]string{"url": sess.URL})
+	emit(map[string]string{"url": sess.URL, "user_code": sess.UserCode})
 	for {
 		select {
 		case <-ctx.Done():
@@ -276,6 +471,55 @@ func login(ctx context.Context, p provider.Provider, id string) *model.Account {
 			return res.Account
 		}
 	}
+}
+
+func videoCreate(ctx context.Context, p provider.Provider, a *model.Account, body []byte) {
+	var args struct {
+		Model    string `json:"model"`
+		Prompt   string `json:"prompt"`
+		Ratio    string `json:"ratio"`
+		Duration int    `json:"duration"`
+	}
+	if err := json.Unmarshal(body, &args); err != nil || strings.TrimSpace(args.Model) == "" || strings.TrimSpace(args.Prompt) == "" {
+		emit(map[string]any{"status": 400, "error": "需要有效的模型名和 prompt"})
+		return
+	}
+	vg, ok := p.(provider.VideoGenerator)
+	if !ok {
+		emit(map[string]any{"status": 400, "error": "该服务商不支持视频生成", "unsupported": true})
+		return
+	}
+	vctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	h, err := vg.CreateVideoTask(vctx, a, strings.TrimSpace(args.Model), provider.VideoRequest{
+		Prompt: args.Prompt, Ratio: args.Ratio, Duration: args.Duration,
+	})
+	if err != nil {
+		emitProviderError(err, nil, 0)
+		return
+	}
+	emit(map[string]any{"status": 200, "handle": h, "account": a})
+}
+
+func videoPoll(ctx context.Context, p provider.Provider, a *model.Account, body []byte) {
+	var h provider.VideoTaskHandle
+	if json.Unmarshal(body, &h) != nil || h.ConversationID == "" {
+		emit(map[string]any{"status": 400, "error": "无效的视频任务句柄"})
+		return
+	}
+	vg, ok := p.(provider.VideoGenerator)
+	if !ok {
+		emit(map[string]any{"status": 400, "error": "该服务商不支持视频生成", "unsupported": true})
+		return
+	}
+	pctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	st, err := vg.PollVideoTask(pctx, a, &h)
+	if err != nil {
+		emitProviderError(err, nil, 0)
+		return
+	}
+	emit(map[string]any{"status": 200, "task_status": st, "handle": &h, "account": a})
 }
 
 func validTrace(q url.Values, expected string) bool {

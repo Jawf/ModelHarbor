@@ -1,20 +1,84 @@
 #!/usr/bin/python3
-import json,sys
+import json,os,sys
 v=json.load(sys.stdin)
 p=v['id']
+acct=v.get('account') or {}
+refresh={}
 if v['op'] in ('login','import'):
     if v['op']=='login':
+        suffix='+legacy' if v.get('mode')=='legacy' else ''
+        token='test-private'
         print(json.dumps({'url':'https://example.org/'+p}),flush=True)
     else:
-        assert v['token']=='test-access'
-    print(json.dumps({'account':{'email':p+'@example.org','access_token':'test-private','provider':p}}))
+        cred=v['token']
+        if cred=='test-access':
+            suffix=''
+            token='test-private'
+        elif cred.startswith('test-access-expire-'):
+            suffix='+expire-'+cred[len('test-access-expire-'):]
+            token='test-private'
+            refresh={'refresh_token':'test-refresh','expires_at':1}
+        elif cred.startswith('test-access-'):
+            suffix='+'+cred[len('test-access-'):]
+            token='test-private'
+        elif cred.startswith('test-fail-'):
+            suffix='+'+cred[len('test-fail-'):]
+            token='fail-private'
+        else:
+            raise AssertionError('unsupported mock credential')
+    print(json.dumps({'account':{'email':p+suffix+'@example.org','access_token':token,'provider':p,**refresh}}))
 else:
-    assert v['account']['provider']==p
-    if v['op']=='models':
-        print(json.dumps({'refresh':dict(v['account'],access_token='test-refreshed')}))
+    assert acct.get('provider')==p
+    op=v['op']
+    if acct.get('access_token','').startswith('fail-') and op in ('quota','checkin','refresh','tasks'):
+        print(json.dumps({'status':401,'error':'unauthorized'}))
+        sys.exit(0)
+    expired='+expire-' in acct.get('email','')
+    fresh=acct.get('access_token')=='test-refreshed' and acct.get('expires_at')==4102444800
+    if expired and op in ('quota','checkin') and not fresh:
+        print(json.dumps({'status':401,'error':'stale credential'}))
+        sys.exit(0)
+    if op=='models':
+        refreshed=dict(acct,access_token='test-refreshed')
+        if expired:
+            refreshed['expires_at']=4102444800
+        print(json.dumps({'refresh':refreshed}))
         print(json.dumps({'models':[{'id':'demo','credits':'2x'}]}))
+    elif op=='quota':
+        print(json.dumps({'quota':{'used':10,'limit':100,'remaining':90,'healthy':True,'exceeded':False,'unit':'credits'},'account':acct}))
+    elif op=='refresh':
+        if expired:
+            if fresh:
+                print(json.dumps({'account':acct}))
+                sys.exit(0)
+            marker='/tmp/mh-refresh-'+acct['email'].split('+',1)[1].split('@',1)[0]
+            try:
+                fd=os.open(marker,os.O_CREAT|os.O_EXCL|os.O_WRONLY)
+                os.close(fd)
+            except FileExistsError:
+                print(json.dumps({'status':401,'error':'refresh token already used'}))
+                sys.exit(0)
+            print(json.dumps({'account':dict(acct,access_token='test-refreshed',expires_at=4102444800)}))
+        else:
+            print(json.dumps({'account':dict(acct,access_token='test-refreshed',expires_at=4102444800)}))
+    elif op=='checkin':
+        print(json.dumps({'checkin':{'ok':True,'message':'每日签到成功','credits_earned':3},'account':acct}))
+    elif op=='tasks':
+        print(json.dumps({'tasks':{'earned':1,'summary':'任务奖励'},'account':acct}))
+    elif op=='video_create':
+        body=v.get('body') or {}
+        assert body.get('model') and body.get('prompt')
+        print(json.dumps({'status':200,'handle':{'ConversationID':'video-fixture-1','Model':body['model'],'Prompt':body['prompt']},'account':acct}))
+    elif op=='video_poll':
+        body=v.get('body') or {}
+        assert body.get('ConversationID')=='video-fixture-1'
+        print(json.dumps({'status':200,'task_status':{'Status':'succeeded','VideoURL':'http://127.0.0.1:3419/img/doubao.png','CoverURL':'','Unwatermarked':True},'account':acct}))
+    elif op=='image':
+        assert v['body']['model']=='demo' and acct.get('access_token')=='test-refreshed'
+        assert v['body'].get('prompt')
+        print(json.dumps({'status':200,'urls':['http://127.0.0.1:3419/img/doubao.png'],'revised_prompt':'revised'}))
     else:
-        assert v['body']['model']=='demo' and v['account']['access_token']=='test-refreshed'
+        assert v['body']['model']=='demo' and acct.get('access_token')=='test-refreshed'
         print('{"status":200}')
         if v['body'].get('stream'):
             print('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n')

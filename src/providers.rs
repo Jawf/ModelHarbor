@@ -47,7 +47,8 @@ impl Worker {
                 .map_err(|_| FAILED)?
                 .with_file_name("mh-providers")
         };
-        let mut child = Command::new(path)
+        let mut command = Command::new(path);
+        command
             .env_clear()
             .env("HOME", home.path())
             .env("TMPDIR", home.path())
@@ -55,7 +56,25 @@ impl Worker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
+            .kill_on_drop(true);
+        for key in [
+            "QODER_SIGNATURE_SECRET",
+            "CHINACPA_DOUBAO_CLIENT",
+            "CHINACPA_BROWSER",
+            "TRAE_DEBUG",
+            "CHINACPA_QW_DUMP",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "no_proxy",
+        ] {
+            if let Ok(value) = std::env::var(key) {
+                command.env(key, value);
+            }
+        }
+        let mut child = command
             .spawn()
             .map_err(|_| Error(503, "服务商适配器未安装，请先构建 mh-providers"))?;
         child
@@ -92,52 +111,133 @@ impl Worker {
         }
         Ok(v["account"].to_string())
     }
+    async fn persist_account(s: &Shared, row: &PgRow, base: &str, account: &Value) -> Result<()> {
+        let next = s
+            .vault
+            .seal(
+                &format!("{base}|{}", row.get::<&str, _>("name")),
+                &account.to_string(),
+            )
+            .ok_or(FAILED)?;
+        sqlx::query("UPDATE accounts SET secret=$1 WHERE id=$2 AND secret=$3")
+            .bind(next)
+            .bind(row.get::<i32, _>("id"))
+            .bind(row.get::<Vec<u8>, _>("secret"))
+            .execute(&s.db)
+            .await?;
+        Ok(())
+    }
+    fn refresh_due(account: &Value) -> bool {
+        let refresh = account["refresh_token"].as_str().unwrap_or("");
+        if refresh.is_empty() {
+            return false;
+        }
+        let expires = account["expires_at"].as_i64().unwrap_or(0);
+        if expires <= 0 {
+            return true;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        now + 1800 >= expires
+    }
+    async fn fresh_account(
+        s: &Shared,
+        row: &PgRow,
+        base: &str,
+        account: &Value,
+    ) -> Option<Value> {
+        if !Self::refresh_due(account)
+            || (base == "cpa://qwen" && account["source"] == "web")
+            || (base == "cpa://qoder-intl" && account["source"] != "oauth")
+        {
+            return None;
+        }
+        let id: i32 = row.get("id");
+        let lock = {
+            let mut map = s.refresh_locks.lock().unwrap();
+            map.entry(id)
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        let _guard = lock.lock().await;
+        let fresh = sqlx::query("SELECT * FROM accounts WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&s.db)
+            .await
+            .ok()??;
+        let name: String = fresh.try_get("name").ok()?;
+        let secret: Vec<u8> = fresh.try_get("secret").ok()?;
+        let plain = s.vault.open(&format!("{base}|{name}"), secret)?;
+        let current: Value = serde_json::from_str(&plain).ok()?;
+        if !Self::refresh_due(&current) {
+            return Some(current);
+        }
+        let refreshed = tokio::time::timeout(Duration::from_secs(30), async {
+            let mut worker = Worker::start(base, json!({"op":"refresh","account":current})).await.ok()?;
+            let v = worker.frame().await.ok()?;
+            let next = v["account"]
+                .as_object()
+                .or_else(|| v["refresh"].as_object())?;
+            Some(Value::Object(next.clone()))
+        })
+        .await
+        .ok()??;
+        Self::persist_account(s, &fresh, base, &refreshed).await.ok()?;
+        Some(refreshed)
+    }
+    async fn request_extra(
+        s: &Shared,
+        row: &PgRow,
+        key: &str,
+        op: &str,
+        body: Option<&Value>,
+        extra: Option<&Value>,
+    ) -> Result<(Self, Value)> {
+        let base = row.get::<&str, _>("base");
+        let mut account: Value = serde_json::from_str(key).map_err(|_| FAILED)?;
+        if let Some(current) = Self::fresh_account(s, row, base, &account).await {
+            account = current;
+        }
+        let mut input = json!({"op":op,"account":account,"body":body});
+        if let Some(Value::Object(extra)) = extra {
+            for (k, v) in extra {
+                input[k] = v.clone();
+            }
+        }
+        let mut worker = Self::start(base, input).await?;
+        let mut v = worker.frame().await?;
+        let mut refreshed = false;
+        if v["refresh"].is_object() {
+            Self::persist_account(s, row, base, &v["refresh"]).await?;
+            refreshed = true;
+            v = worker.frame().await?;
+        }
+        if !refreshed && v["account"].is_object() {
+            Self::persist_account(s, row, base, &v["account"]).await?;
+        }
+        Ok((worker, v))
+    }
     async fn request(
         s: &Shared,
         row: &PgRow,
         key: &str,
+        op: &str,
         body: Option<&Value>,
     ) -> Result<(Self, Value)> {
-        let base = row.get::<&str, _>("base");
-        let account: Value = serde_json::from_str(key).map_err(|_| FAILED)?;
-        let mut worker = Self::start(
-            base,
-            json!({"op":if body.is_some(){"chat"}else{"models"},"account":account,"body":body}),
-        )
-        .await?;
-        let mut v = worker.frame().await?;
-        if v["refresh"].is_object() {
-            let next = s
-                .vault
-                .seal(
-                    &format!("{base}|{}", row.get::<&str, _>("name")),
-                    &v["refresh"].to_string(),
-                )
-                .ok_or(FAILED)?;
-            sqlx::query("UPDATE accounts SET secret=$1 WHERE id=$2 AND secret=$3")
-                .bind(next)
-                .bind(row.get::<i32, _>("id"))
-                .bind(row.get::<Vec<u8>, _>("secret"))
-                .execute(&s.db)
-                .await?;
-            v = worker.frame().await?;
-        }
-        Ok((worker, v))
+        Self::request_extra(s, row, key, op, body, None).await
     }
 }
 pub async fn import(base: &str, token: &str) -> Result<String> {
-    if !matches!(base, "cpa://qwen" | "cpa://qoder-intl")
+    if !native(base)
         || token.is_empty()
-        || (base == "cpa://qoder-intl" && (token.starts_with("cn:") || token == "global:"))
         || token.len() > 8192
         || !token
             .bytes()
             .all(|b| b.is_ascii_graphic() && !matches!(b, b'@' | b'{' | b';'))
     {
-        return Err(Error(
-            400,
-            "请使用浏览器授权，或为通义、Qoder 国际版填写有效令牌",
-        ));
+        return Err(Error(400, "请填写有效的上游凭据，或使用浏览器授权"));
     }
     tokio::time::timeout(Duration::from_secs(30), async {
         Worker::start(base, json!({"op":"import","token":token}))
@@ -148,27 +248,179 @@ pub async fn import(base: &str, token: &str) -> Result<String> {
     .await
     .map_err(|_| FAILED)?
 }
-pub async fn login(base: &str) -> Result<(Worker, String)> {
-    if base == "cpa://qwen" {
-        return Err(Error(400, "Qwen 请使用令牌接入"));
+/// Relaxed credential import used by the panel API. Keeps the legacy strict
+/// `import` used by the admin console unchanged while accepting cookie/JSON
+/// credentials that Go's ImportCredential handled.
+pub async fn import_detailed(
+    base: &str,
+    credential: &str,
+) -> std::result::Result<Value, (u16, String, bool)> {
+    if !native(base) {
+        return Err((400, "未知平台".to_owned(), false));
     }
-    let mut worker = Worker::start(base, json!({"op":"login"})).await?;
+    let token = credential.trim();
+    if token.is_empty() || token.len() > 8192 || token.chars().any(|c| c.is_control() && !c.is_whitespace()) {
+        return Err((400, "请填写有效的上游凭据，或使用浏览器授权".to_owned(), false));
+    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut worker = Worker::start(base, json!({"op":"import","token":token}))
+            .await
+            .map_err(|e| (e.0, e.1.to_owned(), false))?;
+        let v = worker.frame().await.map_err(|_| {
+            (
+                400u16,
+                "上游凭据导入失败，请检查凭据格式".to_owned(),
+                false,
+            )
+        })?;
+        if v.get("status").and_then(Value::as_u64).is_some_and(|s| s >= 400) {
+            return Err(detailed_error(&v));
+        }
+        if !v["account"].is_object() {
+            return Err((400, "上游未返回账号信息".to_owned(), false));
+        }
+        Ok(v["account"].clone())
+    })
+    .await
+    .map_err(|_| (504u16, "等待上游超时".to_owned(), false))?
+}
+pub async fn login(base: &str) -> Result<(Worker, String)> {
+    login_mode(base, None).await
+}
+pub async fn login_detailed(
+    base: &str,
+    mode: Option<&str>,
+) -> std::result::Result<(Worker, String, String), (u16, String, bool)> {
+    if base == "cpa://qwen" {
+        return Err((400, "Qwen 请使用令牌接入".to_owned(), false));
+    }
+    let mut input = json!({"op":"login"});
+    if let Some(mode) = mode.filter(|m| matches!(*m, "doubao" | "legacy")) {
+        input["mode"] = json!(mode);
+    }
+    let mut worker = Worker::start(base, input)
+        .await
+        .map_err(|e| (e.0, e.1.to_owned(), false))?;
     let result = tokio::time::timeout(Duration::from_secs(35), worker.frame())
         .await
-        .map_err(|_| FAILED)??;
-    let url = reqwest::Url::parse(result["url"].as_str().ok_or(FAILED)?).map_err(|_| FAILED)?;
+        .map_err(|_| (504u16, "生成登录链接超时".to_owned(), false))?
+        .map_err(|_| (502u16, "服务商未返回有效结果".to_owned(), false))?;
+    if result.get("status").and_then(Value::as_u64).is_some_and(|s| s >= 400) {
+        return Err(detailed_error(&result));
+    }
+    let url = reqwest::Url::parse(result["url"].as_str().ok_or((
+        502u16,
+        "服务商未返回登录链接".to_owned(),
+        false,
+    ))?)
+    .map_err(|_| (502u16, "服务商未返回有效登录链接".to_owned(), false))?;
     if !(url.scheme() == "https"
         || base == "cpa://doubao" && url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
     {
-        return Err(FAILED);
+        return Err((502u16, "服务商返回的登录链接无效".to_owned(), false));
     }
-    Ok((worker, url.into()))
+    let user_code = result["user_code"]
+        .as_str()
+        .or_else(|| result["userCode"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    Ok((worker, url.into(), user_code))
+}
+pub async fn login_mode(base: &str, mode: Option<&str>) -> Result<(Worker, String)> {
+    login_detailed(base, mode)
+        .await
+        .map(|(w, url, _)| (w, url))
+        .map_err(|(status, _message, _)| match status {
+            400 => Error(400, "Qwen 请使用令牌接入"),
+            504 => Error(504, "生成登录链接超时"),
+            _ => Error(502, "服务商未返回有效结果，请检查授权和网络"),
+        })
+}
+fn detailed_error(v: &Value) -> (u16, String, bool) {
+    let att = provider_error(v);
+    let message = v["error"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| att.message.to_owned());
+    (att.status, message, att.retryable)
+}
+pub async fn op_detailed(
+    s: &Shared,
+    row: &PgRow,
+    key: &str,
+    op: &str,
+    timeout_secs: u64,
+    extra: Option<&Value>,
+) -> std::result::Result<Value, (u16, String, bool)> {
+    let (_, v) = tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        Worker::request_extra(s, row, key, op, None, extra),
+    )
+    .await
+    .map_err(|_| (504u16, "等待上游超时".to_owned(), false))?
+    .map_err(|e| (e.0, e.1.to_owned(), false))?;
+    if v.get("status").and_then(Value::as_u64).is_some_and(|s| s >= 400) {
+        return Err(detailed_error(&v));
+    }
+    Ok(v)
+}
+pub async fn call_detailed(
+    s: &Shared,
+    row: &PgRow,
+    key: &str,
+    op: &str,
+    body: &Value,
+    timeout_secs: u64,
+    extra: Option<&Value>,
+) -> std::result::Result<Value, (u16, String, bool)> {
+    let (_, v) = tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        Worker::request_extra(s, row, key, op, Some(body), extra),
+    )
+    .await
+    .map_err(|_| (504u16, "等待上游超时".to_owned(), false))?
+    .map_err(|e| (e.0, e.1.to_owned(), false))?;
+    if v.get("status").and_then(Value::as_u64).is_some_and(|s| s >= 400) {
+        return Err(detailed_error(&v));
+    }
+    Ok(v)
 }
 pub async fn models(s: &Shared, row: &PgRow, key: &str) -> Result<Value> {
-    let (_, v) = tokio::time::timeout(Duration::from_secs(35), Worker::request(s, row, key, None))
-        .await
-        .map_err(|_| FAILED)??;
+    let (_, v) = tokio::time::timeout(
+        Duration::from_secs(35),
+        Worker::request(s, row, key, "models", None),
+    )
+    .await
+    .map_err(|_| FAILED)??;
     Ok(v)
+}
+fn risk_gate(text: &str) -> bool {
+    text.contains("11128") || text.to_ascii_lowercase().contains("illegal api invocation")
+}
+fn provider_error(header: &Value) -> AttemptError {
+    let status = header["status"].as_u64().unwrap_or(502) as u16;
+    let retryable = header["retryable"] == true
+        || header["code"].as_str() == Some("11128")
+        || header["error"].as_str().is_some_and(risk_gate);
+    let message = if retryable {
+        "上游风控拦截，退避重试后仍失败"
+    } else {
+        match status {
+            403 | 401 => "服务商授权已失效，请轮换凭据",
+            429 => "服务商限流或额度不足",
+            400 | 404 | 422 => "服务商拒绝请求",
+            503 => "上游服务暂不可用",
+            504 => "等待上游超时",
+            _ => "服务商未返回有效结果，请检查授权和网络",
+        }
+    };
+    AttemptError {
+        status,
+        message,
+        retryable,
+    }
 }
 pub async fn send(
     s: &Shared,
@@ -176,13 +428,14 @@ pub async fn send(
     key: &str,
     v: &Value,
     stream: bool,
-) -> Result<reqwest::Response> {
-    let (worker, header) = Worker::request(s, row, key, Some(v)).await?;
+    extra: Option<&Value>,
+) -> std::result::Result<reqwest::Response, AttemptError> {
+    let (worker, header) = Worker::request_extra(s, row, key, "chat", Some(v), extra)
+        .await
+        .map_err(AttemptError::from)?;
     match header["status"].as_u64() {
         Some(200) => {}
-        Some(403) => return Err(Error(403, "服务商授权已失效，请轮换凭据")),
-        Some(429) => return Err(Error(429, "服务商限流或额度不足")),
-        _ => return Err(FAILED),
+        _ => return Err(provider_error(&header)),
     }
     let body = async_stream::stream! {
         // Retain the permit and private working directory until the stream ends.
@@ -211,4 +464,27 @@ pub async fn send(
         .body(reqwest::Body::wrap_stream(body))
         .unwrap()
         .into())
+}
+pub async fn image(
+    s: &Shared,
+    row: &PgRow,
+    key: &str,
+    v: &Value,
+    extra: Option<&Value>,
+) -> std::result::Result<Value, AttemptError> {
+    let (_, header) = tokio::time::timeout(
+        Duration::from_secs(600),
+        Worker::request_extra(s, row, key, "image", Some(v), extra),
+    )
+    .await
+    .map_err(|_| AttemptError {
+        status: 504,
+        message: "等待上游超时",
+        retryable: false,
+    })?
+    .map_err(AttemptError::from)?;
+    match header["status"].as_u64() {
+        Some(200) => Ok(header),
+        _ => Err(provider_error(&header)),
+    }
 }

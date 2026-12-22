@@ -26,6 +26,7 @@ password=$(cat "$file")
 case "$password" in *[!a-f0-9]*) exit 1;; esac
 test "${#password}" = 64
 test -s migrations/001.sql
+test -s migrations/002.sql
 {
   printf "\\%s\n" "set role $role" "set pw $password"
   cat <<'SQL'
@@ -40,15 +41,17 @@ SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERI
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname=:'role')\gexec
 SQL
   cat migrations/001.sql
+  cat migrations/002.sql
   cat <<'SQL'
 GRANT USAGE ON SCHEMA public TO :"role";
 GRANT SELECT ON providers,accounts,routes,apps,requests,audit,model_catalogs,inspections,metered_requests TO :"role";
 GRANT INSERT ON providers,accounts,routes,apps,requests,audit,model_catalogs,inspections TO :"role";
 GRANT UPDATE ON accounts,routes,apps,model_catalogs TO :"role";
 GRANT DELETE ON routes TO :"role";
-GRANT UPDATE(status,elapsed_ms,first_ms,tokens,detail,meter) ON requests TO :"role";
+GRANT UPDATE(status,elapsed_ms,first_ms,tokens,detail,meter,provider,reported_model,finish,attempts,prompt_tokens,completion_tokens,cache_tokens,cost_cny,calls,unit) ON requests TO :"role";
 GRANT DELETE ON model_catalogs TO :"role";
-GRANT USAGE ON SEQUENCE providers_id_seq,accounts_id_seq,routes_id_seq,apps_id_seq,audit_id_seq,inspections_id_seq TO :"role";
+GRANT SELECT, INSERT, UPDATE, DELETE ON settings,model_aliases,published_models,channel_stats,model_cooldowns,account_counters,checkins,video_tasks TO :"role";
+GRANT USAGE ON SEQUENCE providers_id_seq,accounts_id_seq,routes_id_seq,apps_id_seq,audit_id_seq,inspections_id_seq,checkins_id_seq TO :"role";
 COMMIT;
 SQL
 } | db -d "$database"

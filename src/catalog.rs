@@ -87,7 +87,7 @@ fn is_new(m: &Value) -> bool {
     m["isNew"] == true || m["is_new"] == true
 }
 
-fn normalize(raw: &Value) -> Result<Value> {
+pub(crate) fn normalize(raw: &Value) -> Result<Value> {
     let mut items = vec![];
     let mut seen = std::collections::HashSet::new();
     for m in raw.as_array().ok_or(Error(502, "上游模型目录格式错误"))? {
@@ -113,9 +113,22 @@ fn normalize(raw: &Value) -> Result<Value> {
         ]
         .iter()
         .find_map(|k| m[*k].as_u64().filter(|n| *n > 0));
+        let max_tokens = [
+            "max_tokens", "maxTokens", "maxOutputTokens", "max_output_tokens",
+        ]
+        .iter()
+        .find_map(|k| m[*k].as_u64().filter(|n| *n > 0));
+        let kind = string(m, &["kind", "modelKind", "model_kind", "type"])
+            .filter(|k| matches!(*k, "chat" | "image" | "video"))
+            .map(str::to_owned);
+        let credits = string(m, &["credits"]).map(str::to_owned).or_else(|| rate(m));
+        let flag = |keys: &[&str]| keys.iter().any(|k| m[*k] == true);
         items.push(json!({"id":id,"name":string(m,&["displayName","display_name","name"]),
             "description":description(m),"isNew":is_new(m).then_some(true),
-            "context":context,"rate":rate(m),"original":factor(m,&["originalPriceFactor","original_price_factor"]),
+            "context":context,"max_tokens":max_tokens,"kind":kind,"credits":credits,
+            "supports_tools":flag(&["supports_tools","supportsTools"]).then_some(true),
+            "supports_images":flag(&["supports_images","supportsImages"]).then_some(true),
+            "rate":rate(m),"original":factor(m,&["originalPriceFactor","original_price_factor"]),
             "reference":string(m,&["reference_price","referencePrice"])}));
         if items.len() == 1000 {
             break;
@@ -149,7 +162,7 @@ pub async fn discover(State(s): State<Shared>, Json(v): Json<Value>) -> Result<J
     read(&s, id).await
 }
 
-async fn refresh(s: &Shared, id: i32, automatic: bool) -> Result<()> {
+pub(crate) async fn refresh(s: &Shared, id: i32, automatic: bool) -> Result<()> {
     // A lease prevents duplicate work without keeping a transaction open
     // across the remote call. Credential rotation deletes the lease as well.
     let token = secret::token();
@@ -244,4 +257,96 @@ fn rates_and_catalog_fields() {
     let plain=normalize(&json!([{"id":"plain"}])).ok().unwrap();
     assert!(plain[0]["description"].is_null() && plain[0]["isNew"].is_null());
     assert!(normalize(&json!([])).is_err());
+}
+
+/// Aggregate model directories per registered provider for the panel API.
+pub(crate) async fn panel_models(s: &Shared, force: bool) -> Result<Value> {
+    let providers = sqlx::query("SELECT id,base FROM providers WHERE base=ANY($1) ORDER BY id")
+        .bind(&s.bases)
+        .fetch_all(&s.db)
+        .await?;
+    let mut out = serde_json::Map::new();
+    for p in providers {
+        let pid = p.get::<i32, _>("id");
+        let base = p.get::<String, _>("base");
+        let id = routing::provider_id(&base);
+        let mut accounts: Vec<i32> = sqlx::query_scalar(
+            "SELECT a.id FROM accounts a WHERE a.provider=$1 AND a.enabled
+             AND NOT a.needs_relogin AND (a.cooldown IS NULL OR a.cooldown<=now()) ORDER BY a.id",
+        )
+        .bind(pid)
+        .fetch_all(&s.db)
+        .await?;
+        if accounts.is_empty() {
+            accounts = sqlx::query_scalar("SELECT id FROM accounts WHERE provider=$1 ORDER BY id")
+                .bind(pid)
+                .fetch_all(&s.db)
+                .await?;
+        }
+        if accounts.is_empty() {
+            out.insert(id, json!([]));
+            continue;
+        }
+        let mut items: Option<Value> = None;
+        if !force {
+            items = sqlx::query_scalar::<_, Value>(
+                "SELECT models FROM model_catalogs WHERE account=ANY($1)
+                 AND NOT failed AND updated_at IS NOT NULL ORDER BY updated_at DESC LIMIT 1",
+            )
+            .bind(&accounts)
+            .fetch_optional(&s.db)
+            .await?;
+        }
+        if items.is_none() {
+            for account in accounts {
+                if refresh(s, account, false).await.is_ok() {
+                    items = sqlx::query_scalar::<_, Value>(
+                        "SELECT models FROM model_catalogs WHERE account=$1 AND NOT failed",
+                    )
+                    .bind(account)
+                    .fetch_optional(&s.db)
+                    .await?;
+                    if items.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+        let list: Vec<Value> = items
+            .as_ref()
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|m| {
+                        let id = m["id"].as_str()?.trim();
+                        if id.is_empty() {
+                            return None;
+                        }
+                        let mut v = json!({"id": id});
+                        if let Some(name) = m["name"].as_str().filter(|s| !s.is_empty()) {
+                            v["name"] = json!(name);
+                        }
+                        if let Some(d) = m["description"].as_str().filter(|s| !s.is_empty()) {
+                            v["description"] = json!(d);
+                        }
+                        if let Some(c) = m["credits"].as_str().filter(|s| !s.is_empty()) {
+                            v["credits"] = json!(c);
+                        }
+                        if let Some(c) = m["context"].as_u64().filter(|n| *n > 0) {
+                            v["context_window"] = json!(c);
+                        }
+                        if let Some(c) = m["max_tokens"].as_u64().filter(|n| *n > 0) {
+                            v["max_tokens"] = json!(c);
+                        }
+                        if let Some(k) = m["kind"].as_str().filter(|s| !s.is_empty()) {
+                            v["kind"] = json!(k);
+                        }
+                        Some(v)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.insert(id, Value::Array(list));
+    }
+    Ok(Value::Object(out))
 }

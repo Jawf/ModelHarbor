@@ -3,11 +3,29 @@ use axum::extract::State;
 use sqlx::Row;
 use subtle::ConstantTimeEq;
 
-fn sid(h: &HeaderMap) -> &str {
-    header(h, "cookie")
+pub(crate) fn sid(h: &HeaderMap) -> &str {
+    let cookie = header(h, "cookie");
+    cookie
         .split(';')
         .find_map(|p| p.trim().strip_prefix("mh_session="))
+        .or_else(|| {
+            cookie
+                .split(';')
+                .find_map(|p| p.trim().strip_prefix("ccpa_session="))
+        })
         .unwrap_or("")
+}
+pub(crate) fn new_session(s: &App) -> String {
+    let token = secret::token();
+    let mut sessions = s.sessions.lock().unwrap();
+    sessions.retain(|_, expiry| *expiry > Instant::now());
+    if sessions.len() >= 32
+        && let Some(k) = sessions.iter().min_by_key(|x| x.1).map(|x| x.0.clone())
+    {
+        sessions.remove(&k);
+    }
+    sessions.insert(token.clone(), Instant::now() + Duration::from_secs(7 * 24 * 3600));
+    token
 }
 pub async fn require(State(s): State<Shared>, req: Request, next: Next) -> Result<Response> {
     let valid = s
@@ -26,19 +44,11 @@ pub async fn login(State(s): State<Shared>, Json(body): Json<Value>) -> Result<R
     if !bool::from(s.admin.as_bytes().ct_eq(input.as_bytes())) {
         return Err(Error(401, "管理密码不正确"));
     }
-    let token = secret::token();
-    let mut sessions = s.sessions.lock().unwrap();
-    sessions.retain(|_, expiry| *expiry > Instant::now());
-    if sessions.len() >= 32
-        && let Some(k) = sessions.iter().min_by_key(|x| x.1).map(|x| x.0.clone())
-    {
-        sessions.remove(&k);
-    }
-    sessions.insert(token.clone(), Instant::now() + Duration::from_secs(28800));
+    let token = new_session(&s);
     Ok((
         [(
             "set-cookie",
-            format!("mh_session={token}; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=28800"),
+            format!("mh_session={token}; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=604800"),
         )],
         Json(json!({"ok":true})),
     )
@@ -303,7 +313,7 @@ async fn apply(s: Shared, v: Value, device: Option<Authorized>) -> Result<Json<V
             };
             sqlx::query(
                 "UPDATE accounts SET
-            secret=$1,upstream_id=NULL,login_name=NULL,quota=NULL,quota_at=NULL,quota_due=NULL,quota_failed=false,enabled=false,reason='待启用',cooldown=NULL WHERE id=$2",
+            secret=$1,upstream_id=NULL,login_name=NULL,quota=NULL,quota_at=NULL,quota_due=NULL,quota_failed=false,enabled=false,reason='待启用',cooldown=NULL,needs_relogin=false WHERE id=$2",
             )
             .bind(cipher)
             .bind(id()?)
@@ -374,6 +384,10 @@ async fn apply(s: Shared, v: Value, device: Option<Authorized>) -> Result<Json<V
             .bind(resource)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM model_cooldowns WHERE account=$1")
+            .bind(resource)
+            .execute(&mut *tx)
+            .await?;
     }
     if let Some(login) = login {
         sqlx::query("UPDATE accounts SET login_name=$1 WHERE id=$2")
@@ -398,6 +412,7 @@ async fn apply(s: Shared, v: Value, device: Option<Authorized>) -> Result<Json<V
     {
         qodercn::sync_id(&s, resource);
     }
+    s.notify();
     out["id"] = json!(resource);
     Ok(Json(out))
 }

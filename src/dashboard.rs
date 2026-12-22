@@ -48,6 +48,13 @@ async fn inspect(s: &Shared, id: i32, automatic: bool) -> Result<()> {
     if changed.rows_affected() == 0 {
         return Err(Error(409, "凭据已变化，请重新同步"));
     }
+    if result.is_ok() && !exhausted {
+        let _ = sqlx::query("DELETE FROM model_cooldowns WHERE account=$1")
+            .bind(id)
+            .execute(&s.db)
+            .await;
+    }
+    s.notify();
     log(
         s,
         id,

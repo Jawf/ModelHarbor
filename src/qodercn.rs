@@ -14,6 +14,9 @@ mod identity;
 mod login;
 use super::Shared;
 pub use identity::{backfill, sync_id, usage};
+pub(crate) async fn lookup(key: &str) -> Result<(Option<String>, Option<String>)> {
+    identity::lookup(key).await
+}
 pub use login::Login;
 use sqlx::{Row, postgres::PgRow};
 pub const BASE: &str = "qodercn://cn";
@@ -298,39 +301,52 @@ pub async fn models(s: &Shared, row: &PgRow, key: &str) -> Result<Value> {
     .map_err(|_| TIMEOUT)?
 }
 
-fn prompt(v: &Value) -> Result<String> {
-    let bad = Error(400, "Qoder CN 仅支持纯文本对话及 max_tokens、stream");
-    if v.as_object().is_none_or(|o| {
-        o.keys().any(|k| {
-            !matches!(
-                k.as_str(),
-                "model"
-                    | "messages"
-                    | "stream"
-                    | "max_tokens"
-                    | "max_completion_tokens"
-                    | "stream_options"
-            )
-        })
-    }) {
-        return Err(bad);
+fn text_content(v: Option<&Value>) -> Option<String> {
+    fn part(v: &Value) -> Option<String> {
+        match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Object(o) => {
+                let kind = o.get("type").and_then(Value::as_str);
+                matches!(kind, Some("text" | "input_text" | "output_text"))
+                    .then(|| o.get("text").and_then(Value::as_str).map(str::to_owned))
+                    .flatten()
+            }
+            Value::Array(parts) if !parts.is_empty() => parts
+                .iter()
+                .map(part)
+                .collect::<Option<Vec<_>>>()
+                .map(|parts| parts.join("\n")),
+            _ => None,
+        }
     }
-    let messages = v["messages"].as_array().ok_or(bad)?;
-    if messages.last().is_none_or(|m| {
-        m["role"] != "user" || m["content"].as_str().is_none_or(|s| s.trim().is_empty())
-    }) || messages.iter().any(|m| {
-        !matches!(
-            m["role"].as_str(),
-            Some("system" | "developer" | "user" | "assistant")
-        ) || !m["content"].is_string()
-            || m.as_object()
-                .is_none_or(|o| o.keys().any(|k| !matches!(k.as_str(), "role" | "content")))
-    }) {
-        return Err(Error(400, "Qoder CN 需要纯文本消息"));
+    v.and_then(part)
+}
+
+fn prompt(v: &Value) -> Result<String> {
+    let bad = || Error(400, "Qoder CN 仅支持纯文本对话");
+    let messages = v["messages"]
+        .as_array()
+        .filter(|m| !m.is_empty())
+        .ok_or_else(bad)?;
+    let mut normalized = Vec::with_capacity(messages.len());
+    for (i, m) in messages.iter().enumerate() {
+        let obj = m.as_object().ok_or_else(bad)?;
+        let role = obj
+            .get("role")
+            .and_then(Value::as_str)
+            .filter(|r| matches!(*r, "system" | "developer" | "user" | "assistant"))
+            .ok_or_else(bad)?;
+        let content = text_content(obj.get("content")).ok_or_else(bad)?;
+        if i + 1 == messages.len() && (role != "user" || content.trim().is_empty()) {
+            return Err(Error(400, "Qoder CN 需要非空的最终 user 文本"));
+        }
+        normalized.push(json!({"role": role, "content": content}));
     }
     // Never start CLI input with a user-controlled slash command. Escape
     // file mentions while retaining the original value as JSON.
-    let conversation = v["messages"].to_string().replace('@', r"\u0040");
+    let conversation = Value::Array(normalized)
+        .to_string()
+        .replace('@', r"\u0040");
     Ok(format!(
         "Respond to the final user request in this JSON conversation.\n{}",
         conversation
@@ -555,13 +571,11 @@ pub async fn send(
         "--max-model-request-retries",
         "0",
     ];
-    if v.get("max_tokens").is_some() && v.get("max_completion_tokens").is_some() {
-        return Err(Error(400, "只能指定一个输出上限"));
-    }
     let limit;
     if let Some(n) = v
-        .get("max_tokens")
-        .or_else(|| v.get("max_completion_tokens"))
+        .get("max_completion_tokens")
+        .filter(|x| !x.is_null())
+        .or_else(|| v.get("max_tokens").filter(|x| !x.is_null()))
     {
         limit = n
             .as_u64()
@@ -671,6 +685,33 @@ mod tests {
         v["messages"][0]["content"] = json!([]);
         assert!(prompt(&v).is_err());
         assert!(prompt(&json!({"messages":[]})).is_err());
+        assert!(prompt(&json!({"messages":[{"role":"user","content":"hi"}]})).is_ok());
+        assert!(prompt(&json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}},{"type":"text","text":"hi"}]}]})).is_err());
+        assert!(prompt(&json!({"messages":[{"role":"tool","content":"hi"}]})).is_err());
+        assert!(prompt(&json!({"messages":[{"role":"assistant","content":"hi"}]})).is_err());
         assert!(!model_ok("--help"));
+    }
+    #[test]
+    fn standard_request_fields_are_ignored() {
+        let v = json!({
+            "model": "auto",
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "temperature": 0.2,
+            "top_p": 1.0,
+            "max_completion_tokens": 128,
+            "user": "client",
+            "response_format": {"type": "text"},
+            "tools": [{"type":"function","function":{"name":"x","parameters":{}}}],
+            "tool_choice": "auto",
+            "messages": [
+                {"role":"system","content":"be brief"},
+                {"role":"assistant","content":"previous","name":"assistant"},
+                {"role":"user","content":[{"type":"text","text":"hi"},{"type":"input_text","text":"there"}]}
+            ]
+        });
+        let input = prompt(&v).unwrap();
+        assert!(input.contains("be brief") && input.contains("hi\\nthere"));
+        assert!(!input.contains("temperature") && !input.contains("parameters"));
     }
 }

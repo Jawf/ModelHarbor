@@ -59,7 +59,7 @@ for text in ['test','delta','finalonly']:
     assert completion['usage']['total_tokens']==6
 stream = chat('test',stream=True)
 assert stream.endswith('data: [DONE]\n\n') and name in stream and '你' in stream and '好' in stream
-chat('test',400,tools=[])
+chat('test',200,tools=[])
 assert '结束' in chat('truncated',502)['error']['message']
 for phrase,category in [('badmodel','模型 ID'),('unauthed','登录失效'),('networkissue','网络连接')]:
     message=chat(phrase,502)['error']['message']

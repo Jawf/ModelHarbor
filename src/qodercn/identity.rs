@@ -76,7 +76,7 @@ fn login_name(info: &Value) -> Option<String> {
     })
 }
 
-async fn lookup(key: &str) -> Result<(Option<String>, Option<String>)> {
+pub(super) async fn lookup(key: &str) -> Result<(Option<String>, Option<String>)> {
     let mut run = connect(key).await?;
     let info = request(
         &mut run,
