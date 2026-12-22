@@ -89,6 +89,7 @@ pub async fn data(State(s): State<Shared>) -> Result<Json<Value>> {
             "SELECT r.model, b.name AS app, coalesce(a.name,'—') AS account,
 count(*) AS total, count(*) FILTER(WHERE r.status=200) AS success, sum(r.tokens) AS tokens,
 count(*) FILTER(WHERE r.status=200 AND r.tokens IS NULL) AS missing,
+count(*) FILTER(WHERE r.meter->>'estimated'='true') AS estimated,
 sum((r.meter->>'input')::bigint) AS input, sum((r.meter->>'output')::bigint) AS output,
 sum((r.meter->>'cached')::bigint) AS cached, sum((r.meter->>'credits')::numeric) AS credits,
 sum((r.meter->>'usd')::numeric) AS usd, round(avg(r.first_ms)) AS first_ms
@@ -102,6 +103,7 @@ GROUP BY r.model,b.name,a.name ORDER BY count(*) DESC,r.model,b.name,a.name LIMI
             success,count(*) FILTER(WHERE status=0) AS
             pending,round(avg(first_ms)) AS first_ms,sum(tokens) AS tokens,
             count(*) FILTER(WHERE status=200 AND tokens IS NULL) AS missing,
+            count(*) FILTER(WHERE meter->>'estimated'='true') AS estimated,
             sum((meter->>'credits')::numeric) AS credits,
             sum((meter->>'usd')::numeric) AS usd
             FROM metered_requests WHERE started>now()-interval '24 hours'",
@@ -344,6 +346,11 @@ async fn apply(s: Shared, v: Value, device: Option<Authorized>) -> Result<Json<V
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(Error(409, "密钥不存在或已撤销"))?,
+        "delete_route" => sqlx::query_scalar("DELETE FROM routes WHERE id=$1 RETURNING id")
+            .bind(id()?)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Error(404, "线路不存在或已删除"))?,
         "toggle_account" | "toggle_route" => {
             let sql = if action == "toggle_account" {
                 "UPDATE accounts SET enabled=$2,reason=CASE WHEN $2 AND quota->>'exceeded'='true' THEN '额度已达上限' END WHERE id=$1 AND

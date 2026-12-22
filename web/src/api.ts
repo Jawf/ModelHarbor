@@ -46,6 +46,7 @@ export type Data = {
     credits: number | null;
     usd: number | null;
     missing: number;
+    estimated: number;
     first_ms: number | null;
   }[];
   providers: (Named & { base: string })[];
@@ -77,6 +78,7 @@ export type Data = {
   stats: {
     total: number;
     missing: number;
+    estimated: number;
     credits: number | null;
     usd: number | null;
     pending: number;
@@ -114,6 +116,8 @@ export async function api<T>(path: string, body?: object): Promise<T> {
 export type ModelItem = {
   id: string;
   name?: string;
+  description?: string;
+  isNew?: boolean | null;
   context?: number;
   rate?: string;
   original?: number;

@@ -1,7 +1,7 @@
 use super::*;
 use axum::{
     body::Body,
-    extract::{FromRequest, State},
+    extract::{FromRequest, Path, State},
 };
 use sqlx::{Row, postgres::PgRow};
 #[derive(Default)]
@@ -47,11 +47,18 @@ impl Scheduler {
         Some((Ticket(self.clone(), id), row))
     }
 }
-async fn authorize(s: &App, h: &HeaderMap) -> Result<(i32, Option<String>)> {
-    let token = header(h, "authorization")
+fn api_token(h: &HeaderMap) -> Option<&str> {
+    header(h, "authorization")
         .strip_prefix("Bearer ")
+        .or_else(|| {
+            let key = header(h, "x-api-key").trim();
+            (!key.is_empty()).then_some(key)
+        })
+        .map(str::trim)
         .filter(|t| t.starts_with("mh-"))
-        .ok_or(Error(401, "需要应用密钥"))?;
+}
+async fn authorize(s: &App, h: &HeaderMap) -> Result<(i32, Option<String>)> {
+    let token = api_token(h).ok_or(Error(401, "需要应用密钥"))?;
     sqlx::query_as("SELECT id,CASE WHEN gateway_secret IS NULL THEN alias END FROM apps WHERE enabled AND digest=$1 AND (NOT $2 OR gateway_secret IS NULL)")
         .bind(secret::hash(token)).bind(s.runtime.production)
         .fetch_optional(&s.db)
@@ -67,6 +74,30 @@ pub async fn models(State(s): State<Shared>, h: HeaderMap) -> Result<Json<Value>
         .map(|id| json!({"id":id,"object":"model","owned_by":"modelharbor","created":0}))
         .collect();
     Ok(Json(json!({"object":"list","data":rows})))
+}
+pub async fn model(
+    State(s): State<Shared>,
+    h: HeaderMap,
+    Path(alias): Path<String>,
+) -> Result<Json<Value>> {
+    let (_, scope) = authorize(&s, &h).await?;
+    if scope.as_ref().is_some_and(|a| a != &alias) {
+        return Err(Error(403, "模型未授权"));
+    }
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM routes WHERE alias=$1 AND enabled)")
+            .bind(&alias)
+            .fetch_one(&s.db)
+            .await?;
+    if !exists {
+        return Err(Error(404, "模型不存在或未发布"));
+    }
+    Ok(Json(json!({
+        "id": alias,
+        "object": "model",
+        "owned_by": "modelharbor",
+        "created": 0
+    })))
 }
 struct Trace {
     _slot: tokio::sync::OwnedSemaphorePermit,
@@ -99,6 +130,9 @@ impl Trace {
             if let Some(n) = value.as_f64().filter(|n| *n >= 0.0) {
                 self.meter[name] = json!(n)
             }
+        }
+        if u["estimated"] == true {
+            self.meter["estimated"] = json!(true)
         }
     }
 
@@ -271,7 +305,12 @@ async fn forward(s: &Shared, r: &PgRow, mut v: Value, stream: bool) -> Result<re
 
     Ok(resp)
 }
-async fn plain(mut r: reqwest::Response, alias: &str, t: &mut Trace) -> Result<Response> {
+async fn plain(
+    mut r: reqwest::Response,
+    alias: &str,
+    t: &mut Trace,
+    mode: translate::Mode,
+) -> Result<Response> {
     let mut buf = vec![];
     while let Some(part) = next(&mut r).await? {
         t.first.get_or_insert(t.start.elapsed().as_millis() as i64);
@@ -285,10 +324,26 @@ async fn plain(mut r: reqwest::Response, alias: &str, t: &mut Trace) -> Result<R
         return Err(Error(502, "上游未返回对话结果"));
     }
     t.record(&v);
-    v["model"] = json!(alias);
-    Ok(Json(v).into_response())
+    match mode {
+        translate::Mode::Chat => {
+            v["model"] = json!(alias);
+            Ok(Json(v).into_response())
+        }
+        translate::Mode::Responses => {
+            let acc = translate::Accum::from_chat(&v);
+            let id = format!("resp_{}", &secret::token()[..24]);
+            let out = translate::responses_response(&acc, alias, &id, translate::unix_now());
+            Ok(Json(out).into_response())
+        }
+        translate::Mode::Messages => {
+            let acc = translate::Accum::from_chat(&v);
+            let id = format!("msg_{}", &secret::token()[..24]);
+            let out = translate::messages_response(&acc, alias, &id);
+            Ok(Json(out).into_response())
+        }
+    }
 }
-fn sse(mut r: reqwest::Response, alias: String, mut t: Trace, ticket: Ticket) -> Response {
+fn sse_chat(mut r: reqwest::Response, alias: String, mut t: Trace, ticket: Ticket) -> Response {
     let stream = async_stream::stream! {
     let _ticket=ticket;
     let mut buffer=Vec::new();
@@ -326,7 +381,137 @@ fn sse(mut r: reqwest::Response, alias: String, mut t: Trace, ticket: Ticket) ->
     )
         .into_response()
 }
-pub async fn chat(State(s): State<Shared>, request: Request) -> Result<Response> {
+fn sse_translate(
+    mut r: reqwest::Response,
+    mode: translate::Mode,
+    alias: String,
+    mut t: Trace,
+    ticket: Ticket,
+) -> Response {
+    let id = match mode {
+        translate::Mode::Responses => format!("resp_{}", &secret::token()[..24]),
+        translate::Mode::Messages => format!("msg_{}", &secret::token()[..24]),
+        translate::Mode::Chat => String::new(),
+    };
+    let created = translate::unix_now();
+    let stream = async_stream::stream! {
+        let _ticket = ticket;
+        let mut buffer = Vec::new();
+        let mut status = 502u16;
+        let mut acc = translate::Accum::default();
+        let mut responses = translate::ResponsesEncoder::new(id.clone(), alias.clone(), created);
+        let mut messages = translate::AnthropicEncoder::new(id.clone(), alias.clone());
+        let start = match mode {
+            translate::Mode::Responses => responses.start_events(),
+            translate::Mode::Messages => messages.start_events(),
+            translate::Mode::Chat => vec![],
+        };
+        for ev in start {
+            yield Ok::<_, std::io::Error>(ev);
+        }
+        'read: loop {
+            let chunk = match next(&mut r).await {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(e) => {
+                    status = e.0;
+                    break;
+                }
+            };
+            t.first.get_or_insert(t.start.elapsed().as_millis() as i64);
+            for &b in &chunk {
+                if b != b'\n' {
+                    if buffer.len() >= 1024 * 1024 {
+                        break 'read;
+                    }
+                    buffer.push(b);
+                    continue;
+                }
+                if let Some(data) = buffer.strip_prefix(b"data:") {
+                    let Ok(data) = std::str::from_utf8(data) else {
+                        break 'read;
+                    };
+                    if data.trim() == "[DONE]" {
+                        status = 200;
+                        break 'read;
+                    }
+                    let Ok(v) = serde_json::from_str::<Value>(data) else {
+                        break 'read;
+                    };
+                    if !v.is_object() || v.get("error").is_some() {
+                        break 'read;
+                    }
+                    if t.meter.get("first_text_ms").is_none() && has_text(&v) {
+                        t.meter["first_text_ms"] = json!(t.start.elapsed().as_millis() as i64);
+                    }
+                    t.record(&v);
+                    let delta = acc.push_chunk(&v);
+                    let events = match mode {
+                        translate::Mode::Responses => responses.delta_events(&acc, &delta),
+                        translate::Mode::Messages => messages.delta_events(&acc, &delta),
+                        translate::Mode::Chat => vec![],
+                    };
+                    for ev in events {
+                        yield Ok(ev);
+                    }
+                }
+                buffer.clear();
+            }
+        }
+        let detail = if status == 504 {
+            "上游事件流超时"
+        } else {
+            "上游事件流中断，未收到完整结果"
+        };
+        if status != 200 {
+            t.detail = Some(detail);
+        }
+        t.finish(status).await;
+        if status == 200 {
+            let events = match mode {
+                translate::Mode::Responses => responses.finish_events(&acc),
+                translate::Mode::Messages => messages.finish_events(&acc),
+                translate::Mode::Chat => vec![],
+            };
+            for ev in events {
+                yield Ok(ev);
+            }
+        } else {
+            let ev = match mode {
+                translate::Mode::Responses => responses.error_event(detail),
+                translate::Mode::Messages => messages.error_event(detail),
+                translate::Mode::Chat => String::new(),
+            };
+            if !ev.is_empty() {
+                yield Ok(ev);
+            }
+        }
+    };
+    (
+        [
+            ("content-type", "text/event-stream"),
+            ("x-accel-buffering", "no"),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response()
+}
+fn messages_error(status: u16, message: &str) -> Response {
+    let kind = match status {
+        400 | 404 | 408 | 413 | 422 => "invalid_request_error",
+        401 => "authentication_error",
+        403 => "permission_error",
+        429 => "rate_limit_error",
+        503 | 529 => "overloaded_error",
+        _ => "api_error",
+    };
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        Json(json!({"type": "error", "error": {"type": kind, "message": message}})),
+    )
+        .into_response()
+}
+async fn serve(s: Shared, request: Request, mode: translate::Mode) -> Result<Response> {
     let start = Instant::now();
     let slot = s.runtime.admit()?;
     let h = request.headers().clone();
@@ -353,10 +538,7 @@ pub async fn chat(State(s): State<Shared>, request: Request) -> Result<Response>
     if scope.as_ref().is_some_and(|a| a != &alias) {
         return Err(Error(403, "模型未授权"));
     }
-    if !v["messages"].is_array() || v.get("stream").is_some_and(|x| !x.is_boolean()) {
-        return Err(Error(400, "请检查 messages 和 stream"));
-    }
-    let stream = v["stream"].as_bool().unwrap_or(false);
+    let (payload, stream) = translate::request(mode, v)?;
     let rows = sqlx::query(
         "SELECT
             a.id,a.name,a.capacity,a.secret,p.base,r.priority,r.upstream FROM
@@ -417,15 +599,18 @@ pub async fn chat(State(s): State<Shared>, request: Request) -> Result<Response>
     let result = match pick {
         None if quota_cooling => Err(Error(429, qodercn::QUOTA_MESSAGE)),
         None => Err(Error(503, "没有可用账号或容量已满")),
-        Some((ticket, row)) => match forward(&s, &row, v, stream).await {
+        Some((ticket, row)) => match forward(&s, &row, payload, stream).await {
             Err(e) => Err(e),
             Ok(resp) if stream => {
-                let mut res = sse(resp, alias, t, ticket);
+                let mut res = match mode {
+                    translate::Mode::Chat => sse_chat(resp, alias, t, ticket),
+                    _ => sse_translate(resp, mode, alias, t, ticket),
+                };
                 res.headers_mut()
                     .insert("x-request-id", id.parse().unwrap());
                 return Ok(res);
             }
-            Ok(resp) => plain(resp, &alias, &mut t).await,
+            Ok(resp) => plain(resp, &alias, &mut t, mode).await,
         },
     };
     t.detail = result.as_ref().err().map(|e| e.1);
@@ -435,4 +620,16 @@ pub async fn chat(State(s): State<Shared>, request: Request) -> Result<Response>
         .headers_mut()
         .insert("x-request-id", id.parse().unwrap());
     Ok(response)
+}
+pub async fn chat(State(s): State<Shared>, request: Request) -> Result<Response> {
+    serve(s, request, translate::Mode::Chat).await
+}
+pub async fn responses(State(s): State<Shared>, request: Request) -> Result<Response> {
+    serve(s, request, translate::Mode::Responses).await
+}
+pub async fn messages(State(s): State<Shared>, request: Request) -> Response {
+    match serve(s, request, translate::Mode::Messages).await {
+        Ok(response) => response,
+        Err(e) => messages_error(e.0, e.1),
+    }
 }

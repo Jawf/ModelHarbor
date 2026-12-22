@@ -71,6 +71,21 @@ fn rate(m: &Value) -> Option<String> {
     }
     (m["isFree"] == true || m["is_free"] == true).then(|| "免费".to_owned())
 }
+fn description(m: &Value) -> Option<String> {
+    ["description", "desc", "description_en", "descriptionEn"]
+        .iter()
+        .find_map(|k| {
+            let text = m[*k]
+                .as_str()?
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            (!text.is_empty() && text.chars().count() <= 500).then_some(text)
+        })
+}
+fn is_new(m: &Value) -> bool {
+    m["isNew"] == true || m["is_new"] == true
+}
 
 fn normalize(raw: &Value) -> Result<Value> {
     let mut items = vec![];
@@ -99,6 +114,7 @@ fn normalize(raw: &Value) -> Result<Value> {
         .iter()
         .find_map(|k| m[*k].as_u64().filter(|n| *n > 0));
         items.push(json!({"id":id,"name":string(m,&["displayName","display_name","name"]),
+            "description":description(m),"isNew":is_new(m).then_some(true),
             "context":context,"rate":rate(m),"original":factor(m,&["originalPriceFactor","original_price_factor"]),
             "reference":string(m,&["reference_price","referencePrice"])}));
         if items.len() == 1000 {
@@ -215,9 +231,17 @@ fn rates_and_catalog_fields() {
         Some("免费")
     );
     assert_eq!(rate(&json!({"priceFactor":"inf"})), None);
-    let data=normalize(&json!([{"modelId":"a","displayName":"A","maxInputTokens":64000,"secret":"bad"},{"id":"a"},{"id":"b","isEnabled":false}])).ok().unwrap();
+    let data=normalize(&json!([{"modelId":"a","displayName":"A","description":"  中文  描述 ","isNew":true,"priceFactor":0.3,"maxInputTokens":64000,"secret":"bad"},{"id":"a"},{"id":"b","isEnabled":false}])).ok().unwrap();
     assert_eq!(data.as_array().unwrap().len(), 1);
     assert_eq!(data[0]["context"], 64000);
+    assert_eq!(data[0]["description"], "中文 描述");
+    assert_eq!(data[0]["isNew"], true);
+    assert_eq!(data[0]["rate"], "0.3x");
     assert!(data[0].get("secret").is_none());
+    let old=normalize(&json!([{"id":"old","is_new":true,"description_en":"English text"}])).ok().unwrap();
+    assert_eq!(old[0]["description"], "English text");
+    assert_eq!(old[0]["isNew"], true);
+    let plain=normalize(&json!([{"id":"plain"}])).ok().unwrap();
+    assert!(plain[0]["description"].is_null() && plain[0]["isNew"].is_null());
     assert!(normalize(&json!([])).is_err());
 }

@@ -2,6 +2,7 @@ WITH tz AS (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date AS today),
 daily AS (
  SELECT (started AT TIME ZONE 'Asia/Shanghai')::date AS day,
  count(*) FILTER (WHERE status=200 AND tokens IS NULL) AS missing,
+ count(*) FILTER (WHERE status=200 AND meter->>'estimated'='true') AS estimated,
  count(*) AS calls, count(*) FILTER(WHERE status=200) AS ok,
  count(*) FILTER(WHERE status NOT IN (0,200)) AS errors,
  count(*) FILTER(WHERE status=429) AS limited,

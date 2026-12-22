@@ -2,14 +2,14 @@
 package main
 
 import (
-	"chinacpa/internal/model"
-	"chinacpa/internal/provider"
-	"chinacpa/internal/provider/doubao"
-	"chinacpa/internal/provider/qoder"
-	"chinacpa/internal/provider/qwen"
-	"chinacpa/internal/provider/qwenwork"
-	"chinacpa/internal/provider/trae"
-	"chinacpa/internal/provider/workbuddy"
+	"modelharbor/adapters/providers/internal/model"
+	"modelharbor/adapters/providers/internal/provider"
+	"modelharbor/adapters/providers/internal/provider/doubao"
+	"modelharbor/adapters/providers/internal/provider/qoder"
+	"modelharbor/adapters/providers/internal/provider/qwen"
+	"modelharbor/adapters/providers/internal/provider/qwenwork"
+	"modelharbor/adapters/providers/internal/provider/trae"
+	"modelharbor/adapters/providers/internal/provider/workbuddy"
 	"context"
 	"crypto/rand"
 	"encoding/hex"

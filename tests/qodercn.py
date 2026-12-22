@@ -48,6 +48,11 @@ def chat(text, code=200, **params):
 assert chat('nometer')['usage']==dict(cost_usd=0.002,credits=0.1)
 stats=next(r for r in admin()['usage'] if r['model']==name)
 assert stats['missing']==1 and stats['tokens'] is None and stats['credits']==0.1
+estimated=chat('estimated')
+assert estimated['usage']==dict(prompt_tokens=64,completion_tokens=2,total_tokens=66,
+    estimated=True,cost_usd=0.002,credits=0.1)
+stats=next(r for r in admin()['usage'] if r['model']==name)
+assert stats['tokens']==66 and stats['estimated']==1 and stats['missing']==1
 for text in ['test','delta','finalonly']:
     completion = chat(text)
     assert completion['choices'][0]['message']['content']=='你好'

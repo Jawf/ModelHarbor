@@ -45,6 +45,7 @@ GRANT USAGE ON SCHEMA public TO :"role";
 GRANT SELECT ON providers,accounts,routes,apps,requests,audit,model_catalogs,inspections,metered_requests TO :"role";
 GRANT INSERT ON providers,accounts,routes,apps,requests,audit,model_catalogs,inspections TO :"role";
 GRANT UPDATE ON accounts,routes,apps,model_catalogs TO :"role";
+GRANT DELETE ON routes TO :"role";
 GRANT UPDATE(status,elapsed_ms,first_ms,tokens,detail,meter) ON requests TO :"role";
 GRANT DELETE ON model_catalogs TO :"role";
 GRANT USAGE ON SEQUENCE providers_id_seq,accounts_id_seq,routes_id_seq,apps_id_seq,audit_id_seq,inspections_id_seq TO :"role";

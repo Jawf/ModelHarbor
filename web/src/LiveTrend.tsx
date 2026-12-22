@@ -7,6 +7,7 @@ type Point = {
   finished: number;
   tokens: number | null;
   missing: number;
+  estimated: number;
   latency: number | null;
   measured: number;
   plain_ms: number | null;
@@ -24,6 +25,7 @@ const sum = (points: (Point | null)[]) => {
     finished: count("finished"),
     tokens: points.some((p) => p?.tokens != null) ? count("tokens") : null,
     missing: count("missing"),
+    estimated: count("estimated"),
     latency: count("latency"),
     measured: count("measured"),
     plain_count: count("plain_count"),
@@ -184,8 +186,17 @@ export function LiveTrend({ data }: { data: Data }) {
                       ? "非流式首段 " +
                         label(current.plain_ms / current.plain_count, 2)
                       : "暂无流式首字样本"
-                    : i === 3 && current.missing
-                      ? current.missing + " 次成功请求缺失"
+                    : i === 3 && (current.missing || current.estimated)
+                      ? [
+                          current.missing
+                            ? current.missing + " 次成功请求缺失"
+                            : "",
+                          current.estimated
+                            ? "含 " + current.estimated + " 次估算"
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")
                       : compare(current, previous, i)}
                 </small>
               </button>

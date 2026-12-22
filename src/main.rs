@@ -6,6 +6,7 @@ mod proxy;
 mod qodercn;
 mod runtime;
 mod secret;
+mod translate;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Request},
@@ -39,6 +40,7 @@ struct App {
 }
 type Shared = Arc<App>;
 type Result<T> = std::result::Result<T, Error>;
+#[derive(Debug)]
 struct Error(u16, &'static str);
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -70,7 +72,10 @@ fn host() -> &'static str {
     if test_mode() {
         "127.0.0.1:3418"
     } else {
-        "127.0.0.1:3416"
+        static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        HOST.get_or_init(|| {
+            std::env::var("MH_HOST").unwrap_or_else(|_| "127.0.0.1:3416".to_owned())
+        })
     }
 }
 async fn local(req: Request, next: Next) -> Response {
@@ -163,7 +168,15 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
             let u = reqwest::Url::parse(line).map_err(|_| "invalid upstream")?;
-            if u.host().is_none() || u.host_str() == Some("127.0.0.1") && u.port() == Some(3416) {
+            let self_host = reqwest::Url::parse(&format!("http://{}", host()))
+                .map_err(|_| "invalid host")?
+                .host_str()
+                .map(str::to_owned);
+            if u.host().is_none()
+                || (u.host_str() == Some("127.0.0.1")
+                    || u.host_str().map(str::to_owned) == self_host)
+                    && u.port() == Some(3416)
+            {
                 return Err("invalid upstream host".into());
             }
             assert!(
@@ -248,7 +261,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         ));
     let api = Router::new()
         .route("/v1/models", get(proxy::models))
+        .route("/v1/models/{model}", get(proxy::model))
         .route("/v1/chat/completions", post(proxy::chat))
+        .route("/v1/responses", post(proxy::responses))
+        .route("/v1/messages", post(proxy::messages))
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024));
     let app = private
         .route("/admin/login", post(admin::login))

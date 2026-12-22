@@ -56,11 +56,29 @@ try {
       await go("账号池");
       await row.getByText("已暂停").waitFor();
       await go("模型发布");
-      await button("发布模型").click();
-      await field("upstream").fill("model-x");
-      await field("alias").fill(id);
-      await button("确认发布模型").click();
+      assert.equal(await button("发布模型").count(), 0);
+      const snapshot = await (await p.request.get(base + "/admin/data")).json();
+      const pool = snapshot.accounts.find((a) => a.name === id);
+      const temp = "del-" + Date.now();
+      for (const alias of [id, temp]) {
+        const r = await p.request.post(base + "/admin/change", {
+          data: {
+            action: "route",
+            alias,
+            provider: pool.provider,
+            upstream: "model-x",
+            priority: 10,
+          },
+        });
+        assert(r.ok());
+      }
+      await p.reload();
+      await go("模型发布");
       await row.waitFor();
+      const tempRow = p.locator("tbody tr").filter({ hasText: temp });
+      await tempRow.waitFor();
+      await tempRow.getByText("删除", { exact: true }).click();
+      await tempRow.waitFor({ state: "detached" });
       await go("应用密钥");
       await button("签发密钥").click();
       await field("name").fill(id);
@@ -87,6 +105,14 @@ try {
         ),
       );
     }
+    await go("请求日志");
+    await p.reload();
+    await p.locator("h1").waitFor();
+    assert.equal(await p.locator("h1").innerText(), "请求日志");
+    assert.equal(
+      await p.locator('nav button[aria-current="page"]').innerText(),
+      "请求日志",
+    );
     await button("退出").click();
     await p.locator("[name=password]").waitFor();
     assert.deepEqual(errors, []);

@@ -11,7 +11,7 @@ type Props = {
   details: ModelItem[];
   busy: boolean;
   single: (model: string) => void;
-  publish: (rows: Entry[], priority: number) => void;
+  publish: (rows: Entry[], priority: number) => Promise<void> | void;
 };
 
 export function Catalog({
@@ -30,6 +30,13 @@ export function Catalog({
   const [names, setNames] = useState(new Map<string, string>());
   const [priority, setPriority] = useState("10");
   const rates = new Map(details.map((m) => [m.id, m.rate]));
+  const described = new Map(details.map((m) => [m.id, m.name?.trim() ?? ""]));
+  const info = new Map(details.map((m) => [m.id, m]));
+  const defaultName = (m: string) => {
+    const name = described.get(m);
+    return name ? name.toLowerCase() : m;
+  };
+  const aliasOf = (m: string) => (names.get(m) ?? defaultName(m)).trim();
   const used = new Set(routes.map((r) => r.alias));
   const bound = new Map<string, string>();
   for (const r of routes) {
@@ -48,7 +55,7 @@ export function Catalog({
   const all = checked > 0 && checked === selectable.length;
   const rows = Array.from(selected, (upstream) => ({
     upstream,
-    alias: (names.get(upstream) ?? upstream).trim(),
+    alias: aliasOf(upstream),
   }));
   const counts = new Map<string, number>();
   for (const { alias } of rows) counts.set(alias, (counts.get(alias) ?? 0) + 1);
@@ -68,13 +75,23 @@ export function Catalog({
     setSelected(next);
     if (!next.size) setOnly(false);
   }
+  function rename(m: string, value: string) {
+    setNames(new Map(names).set(m, value));
+    if (!selected.has(m)) setSelected(new Set(selected).add(m));
+  }
   return (
     <form
       className="catalog"
       onSubmit={(e) => {
         e.preventDefault();
-        if (rows.length && !issues.size && !busy)
-          publish(rows, Number(priority));
+        if (!rows.length || issues.size || busy) return;
+        void (async () => {
+          try {
+            await publish(rows, Number(priority));
+            setSelected(new Set());
+            setNames(new Map());
+          } catch {}
+        })();
       }}
     >
       <h2>上游模型目录</h2>
@@ -128,9 +145,19 @@ export function Catalog({
           </button>
         </div>
         <div className="catalogList">
+          <div className="catalogHead">
+            <span>上游模型</span>
+            <span>名称 / 描述</span>
+            <span>模型名</span>
+            <span>配速</span>
+            <span>操作</span>
+          </div>
           {visible.map((m) => {
             const active = selected.has(m);
             const issue = issues.get(m);
+            const detail = info.get(m);
+            const title = detail?.name?.trim() ?? "";
+            const desc = detail?.description?.trim() ?? "";
             return (
               <div className={"catalogRow" + (active ? " picked" : "")} key={m}>
                 <label>
@@ -140,27 +167,37 @@ export function Catalog({
                     disabled={!active && bound.has(m)}
                     onChange={(e) => toggle([m], e.target.checked)}
                   />
-                  <span>
-                    {m}
-                    {rates.get(m) && <em>{rates.get(m)}</em>}
-                  </span>
+                  <span>{m}</span>
                 </label>
-                {active ? (
-                  <div>
+                <div className="catalogMeta">
+                  {title && <span className="catalogName">{title}</span>}
+                  {desc && desc !== title && (
+                    <span className="catalogDesc">{desc}</span>
+                  )}
+                  {detail?.isNew && (
+                    <span className="catalogNew" title="isNew">
+                      New
+                    </span>
+                  )}
+                  {!title && !desc && !detail?.isNew && (
+                    <span className="catalogDesc">—</span>
+                  )}
+                </div>
+                {bound.has(m) && !active ? (
+                  <span className="catalogBound">{bound.get(m)}</span>
+                ) : (
+                  <div className="catalogAlias">
                     <input
                       className="aliasInput"
                       aria-label={m + " 的对外模型名"}
                       aria-invalid={!!issue}
-                      value={names.get(m) ?? m}
-                      onChange={(e) =>
-                        setNames(new Map(names).set(m, e.target.value))
-                      }
+                      value={names.get(m) ?? defaultName(m)}
+                      onChange={(e) => rename(m, e.target.value)}
                     />
                     {issue && <small>{issue}</small>}
                   </div>
-                ) : (
-                  <span>{bound.get(m) ?? (used.has(m) ? "需改名" : "")}</span>
                 )}
+                <span className="catalogRate">{rates.get(m) ?? "—"}</span>
                 <button
                   type="button"
                   className="text"
@@ -181,7 +218,7 @@ export function Catalog({
           )}
         </div>
         <p className="catalogHint">
-          勾选后可修改对外模型名。全选会跳过已发布和已下线的模型，复用已有别名请单独发布。
+          勾选后可修改模型名，默认取模型描述名称的小写；配速来自上游计费倍率或消耗速率。全选会跳过已发布和已下线的模型，复用已有别名请单独发布。
         </p>
         {issues.size > 0 && (
           <button

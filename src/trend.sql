@@ -7,6 +7,7 @@ WITH bounds AS (
         count(*) AS calls, count(*) FILTER (WHERE status=200) AS ok,
         count(*) FILTER (WHERE status<>0) AS finished,
         count(*) FILTER (WHERE status=200 AND tokens IS NULL) AS missing,
+        count(*) FILTER (WHERE status=200 AND meter->>'estimated'='true') AS estimated,
         sum(tokens) AS tokens,
         sum((meter->>'first_text_ms')::bigint) FILTER (WHERE status=200 AND streaming) AS latency,
         count(meter->>'first_text_ms') FILTER (WHERE status=200 AND streaming) AS measured,

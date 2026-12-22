@@ -63,7 +63,7 @@ pub fn pat(raw: &str) -> Result<String> {
 
 // Older --list-models directories contained display names. Only translate
 // unambiguous names from the selected account; never change the public alias.
-async fn resolve_model(s: &Shared, row: &PgRow, raw: &str) -> Result<String> {
+async fn resolve_model(s: &Shared, row: &PgRow, raw: &str) -> Result<(String, Option<i64>)> {
     let id: Option<String> = sqlx::query_scalar(
         "SELECT CASE WHEN bool_or(m->>'id'=$2) THEN $2
           WHEN count(*)=1 THEN min(m->>'id') END
@@ -74,7 +74,18 @@ async fn resolve_model(s: &Shared, row: &PgRow, raw: &str) -> Result<String> {
     .bind(raw)
     .fetch_one(&s.db)
     .await?;
-    Ok(id.unwrap_or_else(|| raw.to_owned()))
+    let model = id.unwrap_or_else(|| raw.to_owned());
+    let context: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT (m->>'context')::bigint FROM model_catalogs c
+         CROSS JOIN LATERAL jsonb_array_elements(c.models) m
+         WHERE c.account=$1 AND m->>'id'=$2 LIMIT 1",
+    )
+    .bind(row.get::<i32, _>("id"))
+    .bind(&model)
+    .fetch_optional(&s.db)
+    .await?
+    .flatten();
+    Ok((model, context))
 }
 
 pub const QUOTA_MESSAGE: &str =
@@ -326,18 +337,58 @@ fn prompt(v: &Value) -> Result<String> {
     ))
 }
 
-// Preserve independent cost fields when CLI token counters are missing.
-fn result_usage(v: &Value) -> Value {
+fn estimate_tokens(text: &str) -> u64 {
+    let (mut cjk, mut other) = (0u64, 0u64);
+    for c in text.chars() {
+        if matches!(
+            c as u32,
+            0x3400..=0x4DBF
+                | 0x4E00..=0x9FFF
+                | 0xF900..=0xFAFF
+                | 0x3040..=0x30FF
+                | 0xAC00..=0xD7AF
+        ) {
+            cjk += 1;
+        } else if !c.is_whitespace() {
+            other += 1;
+        }
+    }
+    cjk.saturating_add(other.div_ceil(4))
+}
+
+// Qoder CN CLI 1.2.1 reports zero token placeholders on successful calls.
+// Recover input from the context ratio and estimate output from final text,
+// while keeping both values explicitly marked as estimated.
+fn result_usage(v: &Value, context: Option<i64>, prompt_tokens: u64) -> Value {
     let u = &v["usage"];
     let mut usage = json!({});
-    if let (Some(a), Some(b)) = (u["input_tokens"].as_u64(), u["output_tokens"].as_u64())
-        && let Some(total) = a
+    let exact = match (u["input_tokens"].as_u64(), u["output_tokens"].as_u64()) {
+        (Some(a), Some(b)) => a
             .checked_add(b)
             .filter(|total| *total > 0 && *total <= i64::MAX as u64)
-    {
+            .map(|total| (a, b, total)),
+        _ => None,
+    };
+    if let Some((a, b, total)) = exact {
         usage = json!({"prompt_tokens":a,"completion_tokens":b,"total_tokens":total});
         if let Some(n) = u["cache_read_input_tokens"].as_u64() {
             usage["prompt_tokens_details"] = json!({"cached_tokens":n});
+        }
+    } else if let Some(ratio) = u["context_usage_ratio"]
+        .as_f64()
+        .filter(|r| r.is_finite() && *r > 0.0 && *r <= 1.0)
+    {
+        let input = match context.filter(|c| *c > 0) {
+            Some(c) => (ratio * c as f64).round().clamp(0.0, i64::MAX as f64) as u64,
+            None => prompt_tokens,
+        };
+        let output = estimate_tokens(v["result"].as_str().unwrap_or(""));
+        if let Some(total) = input
+            .checked_add(output)
+            .filter(|t| *t > 0 && *t <= i64::MAX as u64)
+        {
+            usage = json!({"prompt_tokens":input,"completion_tokens":output,
+                "total_tokens":total,"estimated":true});
         }
     }
     for (key, field) in [("cost_usd", "total_cost_usd"), ("credits", "total_credits")] {
@@ -358,12 +409,32 @@ fn unknown_tokens_retain_independent_costs() {
         json!({"input_tokens":0,"output_tokens":0}),
         json!({"input_tokens":3}),
     ] {
-        let result = result_usage(&json!({"usage":usage,"total_credits":0.25}));
+        let result = result_usage(&json!({"usage":usage,"total_credits":0.25}), None, 0);
         assert_eq!(result, json!({"credits":0.25}));
     }
     assert_eq!(
-        result_usage(&json!({"usage":{"input_tokens":2,"output_tokens":0}}))["total_tokens"],
+        result_usage(
+            &json!({"usage":{"input_tokens":2,"output_tokens":0}}),
+            None,
+            0
+        )["total_tokens"],
         2
+    );
+}
+#[test]
+fn zero_placeholder_tokens_use_context_ratio_estimate() {
+    let v = json!({"usage":{"input_tokens":0,"output_tokens":0,
+        "context_usage_ratio":0.01},"result":"你好","total_credits":0.1});
+    let usage = result_usage(&v, Some(1000), 3);
+    assert_eq!(
+        usage,
+        json!({"prompt_tokens":10,"completion_tokens":2,"total_tokens":12,
+            "estimated":true,"credits":0.1})
+    );
+    let fallback = result_usage(&v, None, 3);
+    assert_eq!(
+        (fallback["prompt_tokens"].as_u64(), fallback["estimated"].as_bool()),
+        (Some(3), Some(true))
     );
 }
 
@@ -376,6 +447,8 @@ struct Chat {
     sent: bool,
     partial: bool,
     final_usage: Option<Value>,
+    context: Option<i64>,
+    prompt_tokens: u64,
 }
 impl Chat {
     async fn event(&mut self) -> Result<Event> {
@@ -416,7 +489,7 @@ impl Chat {
             }
             if v["type"] == "result" {
                 self.run.persist().await?;
-                let usage = result_usage(&v);
+                let usage = result_usage(&v, self.context, self.prompt_tokens);
                 if !self.sent {
                     let text = v["result"]
                         .as_str()
@@ -465,7 +538,7 @@ pub async fn send(
         .as_str()
         .filter(|s| model_ok(s))
         .ok_or(Error(400, "无效的 Qoder CN 模型"))?;
-    let model = resolve_model(s, row, model).await?;
+    let (model, context) = resolve_model(s, row, model).await?;
     if !model_ok(&model) {
         return Err(Error(400, "无效的 Qoder CN 模型 ID"));
     }
@@ -509,6 +582,8 @@ pub async fn send(
         sent: false,
         partial: false,
         final_usage: None,
+        context,
+        prompt_tokens: estimate_tokens(&input),
     };
     let mut event = chat.event().await?;
     let id = format!("chatcmpl-{}", super::secret::token());

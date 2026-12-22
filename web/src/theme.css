@@ -145,6 +145,7 @@ aside .foot i {
   .catalog input:not([type="checkbox"]),
   .rateActions select,
   .rateActions input,
+  .publishTools select,
   .quickTest textarea {
     background: var(--canvas);
     color: var(--body);
@@ -359,6 +360,10 @@ aside .foot i {
   .bar,
   .capacityBar progress::-webkit-progress-bar {
     background: #32445e;
+  }
+  .catalogNew {
+    background: var(--selected);
+    color: var(--blue);
   }
   .providerLogo {
     background: white;

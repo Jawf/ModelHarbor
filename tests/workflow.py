@@ -34,9 +34,9 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_header('Content-Type','text/event-stream' if v.get('stream',False) else 'application/json')
         self.end_headers()
         if v.get('stream',False):
-            self.wfile.write(b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[],"usage":{"total_tokens":5}}\n\ndata: [DONE]\n\n')
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[],"usage":{"total_tokens":5,"prompt_tokens":3,"completion_tokens":2}}\n\ndata: [DONE]\n\n')
         else:
-            self.wfile.write(b'{"choices":[{"message":{"content":"ok"}}],"usage":{"total_tokens":3}}')
+            self.wfile.write(b'{"choices":[{"message":{"content":"ok"}}],"usage":{"total_tokens":3,"prompt_tokens":2,"completion_tokens":1}}')
 
 def call(path,body=None,code=200,**hdr):
     c=http.HTTPConnection('127.0.0.1',3418,timeout=9)
@@ -45,7 +45,7 @@ def call(path,body=None,code=200,**hdr):
     text=r.read().decode()
     c.close()
     assert r.status==code,(path,r.status,code)
-    return (text if text.startswith('data:') else json.loads(text or '{}')),r
+    return (text if text.startswith('data:') or text.startswith('event:') else json.loads(text or '{}')),r
 
 def run():
     name='qa-'+uuid.uuid4().hex[:10]
@@ -150,6 +150,28 @@ def run():
     call('/v1/models',code=401,Authorization='Bearer '+replacement)
     admin('gateway',{'op':'reset'})
     print('PASS gateway isolation, model visibility, reset and persistent revocation')
+    gateway=admin('gateway',{'op':'get'})['key']
+    gateway_auth={'Authorization':'Bearer '+gateway}
+    assert call('/v1/models/'+name,**gateway_auth)[0]=={'id':name,'object':'model','owned_by':'modelharbor','created':0}
+    call('/v1/models/'+name+'-missing',code=404,**gateway_auth)
+    resp=call('/v1/responses',{'model':name,'input':'hello'},200,**gateway_auth)[0]
+    assert resp['object']=='response' and resp['status']=='completed' and resp['model']==name
+    assert resp['output'][0]['content'][0]['text']=='ok'
+    assert resp['usage']=={'input_tokens':2,'input_tokens_details':{'cached_tokens':0},'output_tokens':1,'output_tokens_details':{'reasoning_tokens':0},'total_tokens':3}
+    resp_stream=call('/v1/responses',{'model':name,'input':'hello','stream':True},200,**gateway_auth)[0]
+    assert 'event: response.created' in resp_stream and 'event: response.output_text.delta' in resp_stream
+    assert 'event: response.completed' in resp_stream and '[DONE]' not in resp_stream
+    msg=call('/v1/messages',{'model':name,'max_tokens':32,'messages':[{'role':'user','content':'hello'}]},200,**gateway_auth)[0]
+    assert msg['type']=='message' and msg['role']=='assistant' and msg['model']==name
+    assert msg['content']==[{'type':'text','text':'ok'}] and msg['stop_reason']=='end_turn'
+    assert msg['usage']['input_tokens']==2 and msg['usage']['output_tokens']==1
+    msg_stream=call('/v1/messages',{'model':name,'max_tokens':32,'stream':True,'messages':[{'role':'user','content':'hello'}]},200,**{'x-api-key':gateway})[0]
+    assert 'event: message_start' in msg_stream and 'event: content_block_delta' in msg_stream
+    assert '"text":"ok"' in msg_stream and 'event: message_stop' in msg_stream
+    err=call('/v1/messages',{'model':name,'messages':[]},400,**{'x-api-key':gateway})[0]
+    assert err['type']=='error' and err['error']['type']=='invalid_request_error'
+    call('/v1/responses',{'model':name,'input':'hello','previous_response_id':'resp_x'},400,**gateway_auth)
+    print('PASS model detail, Responses and Messages JSON/SSE conversion')
     call('/admin/logout',{},204,Cookie=cookie)
     call('/admin/data',code=401,Cookie=cookie)
     print('PASS: auth, discover, publication, scoped key, JSON, SSE, balancing, drain, capacity, cooldown, usage, revoke, logout')

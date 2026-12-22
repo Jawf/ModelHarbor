@@ -34,6 +34,7 @@ type Totals = {
 type Day = Totals & {
   date: string;
   missing: number;
+  estimated: number;
   errors: number;
   input: number | null;
   output: number | null;
@@ -505,7 +506,8 @@ export function Dashboard({
                   : fmt(day.tokens)}
           </strong>
           <small>
-            {!!day?.missing && <>{day.missing} 次成功请求缺失 · </>}输入{" "}
+            {!!day?.missing && <>{day.missing} 次成功请求缺失 · </>}
+            {!!day?.estimated && <>含 {day.estimated} 次估算 · </>}输入{" "}
             {fmt(day?.input)} · 输出 {fmt(day?.output)} · 缓存{" "}
             {fmt(day?.cached)}
           </small>

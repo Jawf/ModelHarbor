@@ -5,6 +5,7 @@ import { QuickTest } from "./QuickTest";
 import { RateBook } from "./RateBook";
 import type { Snapshot } from "./api";
 import { Catalog } from "./Catalog";
+import { PublishBoard } from "./PublishBoard";
 import { createRoot } from "react-dom/client";
 import {
   useState,
@@ -63,6 +64,17 @@ const pages = [
   "用量统计",
   "各平台模型 · 计价倍率",
 ];
+const pageKey = "modelharbor.page";
+const storedPage = () => {
+  try {
+    const value = Number(localStorage.getItem(pageKey));
+    return Number.isInteger(value) && value >= 0 && value < pages.length
+      ? value
+      : 0;
+  } catch {
+    return 0;
+  }
+};
 const icons = [
   LayoutDashboard,
   Network,
@@ -84,6 +96,7 @@ const labels: Record<string, string> = {
   provider: "添加供应商",
   account: "添加账号",
   route: "发布模型",
+  delete_route: "删除模型线路",
   app: "签发密钥",
   rotate: "轮换凭据",
   capacity: "调整并发",
@@ -136,7 +149,7 @@ function Harbor() {
   const [data, set] = useState<Data | null>(null),
     [loading, wait] = useState(true),
     [error, fail] = useState(""),
-    [page, pick] = useState(0),
+    [page, pick] = useState(storedPage),
     [modal, show] = useState(""),
     [busy, spin] = useState(false),
     [menu, nav] = useState(false),
@@ -202,6 +215,13 @@ function Harbor() {
   useEffect(() => {
     load();
   }, [load]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(pageKey, String(page));
+    } catch {
+      // The current tab still switches menus when storage is unavailable.
+    }
+  }, [page]);
   useEffect(() => {
     if (!data || busy || modal) return;
     const t = setInterval(() => {
@@ -592,7 +612,9 @@ function Harbor() {
             <span className="demo">
               <Database /> {page === 7 ? "基线快照" : "本机数据库"}
             </span>
-            {actions[page] && <div className="end">{add(page)}</div>}
+            {actions[page] && page !== 3 && (
+              <div className="end">{add(page)}</div>
+            )}
           </div>
           {!modal && warning}
           {(page === 0 || rt.draining) && (
@@ -907,39 +929,74 @@ function Harbor() {
             </div>
           )}
           {page === 3 && (
-            <section className="box">
-              <Table
-                cols={[
-                  "对外模型名",
-                  "上游模型",
-                  "供应商",
-                  "优先级",
-                  "状态",
-                  "操作",
-                ]}
-                rows={routes.map((r) => [
-                  r.alias,
-                  r.upstream,
-                  name(r.provider),
-                  r.priority,
-                  <Badge text={r.enabled ? "已发布" : "已下线"} />,
-                  <button
-                    className="text"
-                    onClick={() =>
-                      toggle(
-                        "toggle_route",
-                        r.id,
-                        (r.enabled ? "下线" : "上线") + "此线路 " + r.alias,
-                        !r.enabled,
-                      )
-                    }
-                  >
-                    {r.enabled ? "下线" : "上线"}
-                  </button>,
-                ])}
-                empty="将同一个模型别名绑定到授权的上游。可在账号池拉取模型后发布。"
+            <>
+              <PublishBoard
+                data={data}
+                single={(a, m) => {
+                  choose(a.id);
+                  select(m);
+                  show("route");
+                }}
+                onPublished={setPublished}
+                reload={load}
               />
-            </section>
+              <section className="box">
+                <header>
+                  <h2>已发布线路 · {routes.length}</h2>
+                </header>
+                <Table
+                  cols={[
+                    "对外模型名",
+                    "上游模型",
+                    "供应商",
+                    "优先级",
+                    "状态",
+                    "操作",
+                  ]}
+                  rows={routes.map((r) => [
+                    r.alias,
+                    r.upstream,
+                    name(r.provider),
+                    r.priority,
+                    <Badge text={r.enabled ? "已发布" : "已下线"} />,
+                    <div className="poolActions">
+                      <button
+                        className="text"
+                        onClick={() =>
+                          toggle(
+                            "toggle_route",
+                            r.id,
+                            (r.enabled ? "下线" : "上线") +
+                              "此线路 " +
+                              r.alias,
+                            !r.enabled,
+                          )
+                        }
+                      >
+                        {r.enabled ? "下线" : "上线"}
+                      </button>
+                      <button
+                        className="text"
+                        onClick={() =>
+                          toggle(
+                            "delete_route",
+                            r.id,
+                            "删除模型线路 " +
+                              r.alias +
+                              (apps.some((a) => a.alias === r.alias && a.enabled)
+                                ? "（已签发的对应应用密钥将无法继续调用）"
+                                : ""),
+                          )
+                        }
+                      >
+                        删除
+                      </button>
+                    </div>,
+                  ])}
+                  empty="尚未发布模型。可在上方拉取目录并批量发布。"
+                />
+              </section>
+            </>
           )}
           {page === 4 && (
             <section className="box">
@@ -1030,7 +1087,12 @@ function Harbor() {
                       ? "未上报"
                       : quantity(stats.tokens)}
                   </strong>
-                  <small>{stats.missing} 次成功请求缺少 Token</small>
+                  <small>
+                    {stats.missing} 次成功请求缺少 Token
+                    {stats.estimated
+                      ? " · 含 " + stats.estimated + " 次估算"
+                      : ""}
+                  </small>
                 </div>
                 <div>
                   <span>已上报积分</span>

@@ -1,6 +1,6 @@
 # ModelHarbor 模型港 · Rust 代理池架构决策
 
-先采用模块化单体，单机负责调度，避免把一次选取变成多次远程查询。Magpie 与网关约定只有账号级调度归网关，客户端关闭重复重试。参考现有代理的外部行为，独立编写 Rust 实现。ChinaCPA 的授权文字存在歧义，未经澄清不引入其实现或资源。
+先采用模块化单体，单机负责调度，避免把一次选取变成多次远程查询。Magpie 与网关约定只有账号级调度归网关，客户端关闭重复重试。参考现有代理的外部行为，独立编写 Rust 数据面；Go 服务商适配器已内化到 `adapters/providers`（部分改写自 MIT 许可的 ChinaCPA，声明见 `THIRD_PARTY_NOTICES.md`），运行时不依赖外部源码或服务。Qoder CN 使用仓库锁定版本的官方 CLI。
 
 ```mermaid
 flowchart LR
@@ -36,10 +36,10 @@ flowchart LR
 |usage_ledger / daily_usage|组织 + 应用 + 请求 ID 唯一终态，成本用整数微单位。分日分模型聚合，可回算。|
 |audit_events|追加事件，记录主体、原因、脱敏差异、时间、关联 ID。读取导出也要审计。|
 
-- 数据面 POST /v1/chat/completions，GET /v1/models 仅列可见模型。响应含 x-request-id，无内部账号原值。
+- 数据面提供 GET /v1/models、GET /v1/models/{model}、POST /v1/chat/completions、POST /v1/responses、POST /v1/messages；模型可见性按密钥范围过滤。响应含 x-request-id，无内部账号原值。
 - 管理面 GET /admin/accounts?cursor=…，PATCH /admin/accounts/{id} 要求 If-Match 和变更原因。过期版本返回 409 并刷新。POST /admin/routes/preview 只解释不分配。
 - 运维端区分存活、就绪、指标。直方图记录排队、调度、首字节、完成时长。指标标签不带请求 ID 和账号标识。
 
-## M0 隔离边界
+## M0 隔离边界（历史）
 
-本次只实现进程内调度器、同进程独立回环端口的 HTTP 模拟上游、合成普通/流式请求以及静态原型。测试转发器只接受固定测试格式，无真实模型、密钥、内容、持久化、生产 TLS 或外部目标配置。管理台用浏览器内演示数据，和基准流量互不影响。禁止将本地演示端口暴露到局域网。
+以下为 M0 阶段的初始边界记录；当前已实现单机持久化、真实账号池、管理台、Qoder CN CLI 与内置服务商适配器，状态见 [m1.md](m1.md) 和 [README](../README.md)。本次只实现进程内调度器、同进程独立回环端口的 HTTP 模拟上游、合成普通/流式请求以及静态原型。测试转发器只接受固定测试格式，无真实模型、密钥、内容、持久化、生产 TLS 或外部目标配置。管理台用浏览器内演示数据，和基准流量互不影响。禁止将本地演示端口暴露到局域网。
