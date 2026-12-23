@@ -7,7 +7,7 @@ import (
 
 func TestRegistry(t *testing.T) {
 	for _, id := range []string{"workbuddy", "workbuddy-intl", "trae", "trae-legacy", "qoder-intl", "qwen", "qwenwork", "doubao"} {
-		p := selectProvider(id)
+		p := selectProvider(id, nil)
 		want := id
 		if id == "trae-legacy" {
 			want = "trae"
@@ -16,7 +16,7 @@ func TestRegistry(t *testing.T) {
 			t.Errorf("unexpected adapter for %s", id)
 		}
 	}
-	if selectProvider("unknown") != nil {
+	if selectProvider("unknown", nil) != nil {
 		t.Fatal("unexpected adapter")
 	}
 }

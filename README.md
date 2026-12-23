@@ -187,7 +187,7 @@ WorkBuddy 国内版（CodeBuddy）、WorkBuddy 国际版、Qwen 通义、Trae CN
 单机灰度适用于「内网客户端 → 反向代理 / Magpie → 同机 ModelHarbor → 获准上游」。完整步骤、验收数据和回退方法见 [docs/canary.md](docs/canary.md)，核心流程如下：
 
 1. **准备与构建**：保留当前二进制、`mh-providers`、完整 `web/dist` 与配置版本；使用独立构建步骤生成 `target/release/modelharbor`、`target/release/mh-providers`、`web/dist`。使用 Qoder CN 时安装 CLI。不要用 `scripts/run-local.sh` 承载灰度流量。
-2. **保护本机机密**：权限 600 的 `.local/upstreams` 每行一个获准 API 根地址（例如 `http://127.0.0.1:4000/v1` 或 `qodercn://cn`；外部地址必须 HTTPS），禁止指向网关或入口代理。`.local/encryption` 与管理凭据分开加密保管。
+2. **保护本机机密**：全新安装时，`scripts/init-local.sh` 从 `scripts/upstreams.default` 初始化 9 个内置供应商选项，不创建实例或授权。已有安装和预置白名单保持不变。部署前审核 `.local/upstreams`，按需删减或逐行添加获准的 API 根地址（例如 `http://127.0.0.1:4000/v1` 或 `qodercn://cn`；外部地址必须 HTTPS），禁止指向网关或入口代理。`.local/encryption` 与管理凭据分开加密保管。
 3. **排空与备份**：在仪表盘开始排空并等待在途归零，再发送 SIGTERM（等待上限 60 秒；超时未完成记录在下次启动标为 598）。停止旧进程的自动拉起后执行：
    ```sh
    scripts/backup.sh --production
